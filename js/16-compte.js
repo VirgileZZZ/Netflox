@@ -77,6 +77,27 @@ async function compteSauver(enPartant){
 addEventListener('visibilitychange', () => { if (document.hidden) compteSauver(true); });
 addEventListener('pagehide', () => compteSauver(true));
 
+/* Les mesures d'un edit: celles du navigateur. Le coeur, lui, suit la
+   decision la plus recente (jt, sinon l'heure du like): avant, une vieille
+   fiche de l'edit gardee ici effacait le like pose sur un autre appareil, et
+   la renvoyait au compte — les coups de coeur disparaissaient. La meme regle
+   que fusionner_edstats (partager.py) et fusionnerEdstats (app/main.js). */
+function momentDuCoeur(s){ return s && typeof s === 'object' ? (s.jt || s.j || 0) : 0; }
+function fusionnerEdstats(ancien, recent){
+  const out = Object.assign({}, ancien, recent);
+  for (const [rel, s] of Object.entries(out)){
+    const a = ancien[rel], r = recent[rel];
+    if (!a || !r || typeof a !== 'object' || typeof r !== 'object') continue;
+    const gagnant = momentDuCoeur(a) > momentDuCoeur(r) ? a : r;
+    if (gagnant !== s){
+      const t = Object.assign({}, s, { j: gagnant.j || 0 });
+      if (gagnant.jt) t.jt = gagnant.jt;
+      out[rel] = t;
+    }
+  }
+  return out;
+}
+
 /* Ce que le compte apporte rejoint ce que le navigateur sait deja. Les
    positions datees: la plus recente. Les edits vus: les deux listes. Les
    reglages et l'identifiant de vote: ceux du compte, pour que les votes
@@ -98,7 +119,10 @@ function compteFusionner(d){
       if (ici == null) store.set(k, v);
       else if (/^(pg|rd|sc|fav)\./.test(k)){ if ((+v.at || 0) > (+ici.at || 0)) store.set(k, v); }
       else if (k.startsWith('oubli.')){ if (+v > +ici) store.set(k, v); }
-      else if (k === 'edvus' || k === 'edstats'){
+      else if (k === 'edstats'){
+        if (typeof v === 'object' && typeof ici === 'object') store.set(k, fusionnerEdstats(v, ici));
+      }
+      else if (k === 'edvus'){
         if (typeof v === 'object' && typeof ici === 'object') store.set(k, Object.assign({}, v, ici));
       }
       else store.set(k, v);

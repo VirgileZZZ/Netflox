@@ -89,6 +89,11 @@ Image.new("RGB", (2400, 3600), (120, 60, 200)).save(os.path.join(T, "videos", "s
 taille_orig = os.path.getsize(os.path.join(T, "videos", "serie-test", "serie-test.jpg"))
 partager.RACINE = T; partager.construire_index()
 partager.REINDEX_DELAI = 2
+# un episode en plus fait passer notes_imdb, qui travaille sur SA racine (la
+# vraie bibliotheque) et non sur celle du partage: ici on note seulement
+# l'appel, sinon le test telechargeait les tables IMDb dans le vrai cache.
+notes_demandees = []
+partager.noter_nouveaux_episodes = lambda: notes_demandees.append(1)
 threading.Thread(target=partager.reindexer_en_continu, daemon=True).start()
 srv = partager.Serveur(("127.0.0.1", 8795), partager.Handler); threading.Thread(target=srv.serve_forever, daemon=True).start()
 U = "http://127.0.0.1:8795/"
@@ -96,6 +101,7 @@ open(os.path.join(S1, "serie-test_3.mp4"), "wb").write(b"x")
 time.sleep(5)
 fichiers = [f[0] for f in json.loads(urllib.request.urlopen(U + partager.MANIFESTE).read())["files"]]
 verifie("5. episode ajoute pendant le partage: dans l'index sans relancer", "serie-test/saison1/serie-test_3.mp4" in fichiers)
+verifie("   et ses notes IMDb demandees tout de suite", bool(notes_demandees))
 rep = urllib.request.urlopen(U + "videos/serie-test/serie-test.jpg?mini=400")
 corps = rep.read()
 im = Image.open(io.BytesIO(corps))

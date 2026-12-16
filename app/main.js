@@ -193,6 +193,23 @@ function lireCompte(){
   if (!estObjet(c)) throw new Error('compte illisible');
   return c;
 }
+/* moment_du_coeur et fusionner_edstats de partager.py: les mesures de l'envoi
+   recent, mais le coeur de la decision la plus recente, d'ou qu'elle vienne. */
+function momentDuCoeur(s){ return estObjet(s) ? (s.jt || s.j || 0) : 0; }
+function fusionnerEdstats(ancien, recent){
+  const out = Object.assign({}, ancien, recent);
+  for (const [rel, s] of Object.entries(out)){
+    const a = ancien[rel], r = recent[rel];
+    if (!estObjet(a) || !estObjet(r)) continue;
+    const gagnant = momentDuCoeur(a) > momentDuCoeur(r) ? a : r;
+    if (gagnant !== s){
+      const t = Object.assign({}, s, { j: gagnant.j || 0 });
+      if (gagnant.jt) t.jt = gagnant.jt;
+      out[rel] = t;
+    }
+  }
+  return out;
+}
 /* fusionner_donnees de partager.py, regle pour regle: plusieurs appareils
    envoient au meme compte, aucun n'efface ce qu'un autre vient d'y mettre. */
 function fusionnerDonnees(serveur, recu){
@@ -204,7 +221,9 @@ function fusionnerDonnees(serveur, recu){
       if ((v.at || 0) >= (ici.at || 0)) out[k] = v;
     } else if (k.startsWith('oubli.') && typeof v === 'number' && typeof ici === 'number'){
       out[k] = Math.max(v, ici);
-    } else if ((k === 'edvus' || k === 'edstats') && estObjet(v) && estObjet(ici)){
+    } else if (k === 'edstats' && estObjet(v) && estObjet(ici)){
+      out[k] = fusionnerEdstats(ici, v);
+    } else if (k === 'edvus' && estObjet(v) && estObjet(ici)){
       out[k] = Object.assign({}, ici, v);
     } else out[k] = v;
   }

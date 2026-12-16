@@ -17,6 +17,7 @@ import io
 import http.cookies
 import http.server
 import json
+import math
 import queue
 import secrets
 import ssl
@@ -841,6 +842,33 @@ def compte_connecter(handler, pseudo, mdp):
     return (compte, fid + "." + jeton), ""
 
 
+def moment_du_coeur(s):
+    """Quand le coeur d'un edit a ete decide: jt (pose ou retire), sinon le
+    like lui-meme (j est son heure), sinon jamais."""
+    if not isinstance(s, dict):
+        return 0
+    return s.get("jt") or s.get("j") or 0
+
+
+def fusionner_edstats(ancien, recent):
+    """Les mesures d'un edit: celles de l'envoi recent, comme avant. Mais le
+    coeur suit la decision la plus recente, d'ou qu'elle vienne: un appareil
+    qui n'avait jamais vu le like l'effacait en renvoyant sa vieille fiche de
+    l'edit, et les coups de coeur disparaissaient."""
+    out = dict(ancien, **recent)
+    for rel, s in out.items():
+        a, r = ancien.get(rel), recent.get(rel)
+        if not (isinstance(a, dict) and isinstance(r, dict)):
+            continue
+        gagnant = a if moment_du_coeur(a) > moment_du_coeur(r) else r
+        if gagnant is not s:
+            s = dict(s, j=gagnant.get("j") or 0)
+            if gagnant.get("jt"):
+                s["jt"] = gagnant["jt"]
+            out[rel] = s
+    return out
+
+
 def fusionner_donnees(serveur, recu):
     """Ce que garde un compte quand plusieurs appareils l'envoient: avant,
     le dernier arrive ecrasait tout, et un telephone reste ouvert effacait
@@ -859,7 +887,9 @@ def fusionner_donnees(serveur, recu):
                 out[k] = v
         elif k.startswith("oubli.") and isinstance(v, (int, float)) and isinstance(ici, (int, float)):
             out[k] = max(v, ici)
-        elif k in ("edvus", "edstats") and isinstance(v, dict) and isinstance(ici, dict):
+        elif k == "edstats" and isinstance(v, dict) and isinstance(ici, dict):
+            out[k] = fusionner_edstats(ici, v)
+        elif k == "edvus" and isinstance(v, dict) and isinstance(ici, dict):
             out[k] = dict(ici, **v)
         else:
             out[k] = v
@@ -1184,10 +1214,10 @@ def reindexer_en_continu():
                 break
             except PermissionError:
                 if essai == 4:
-                    print("\r\033[K      " + couleur("↳ index pas mis à jour (fichier occupé) : nouvel essai dans 3 min", "90"))
+                    annonce("      " + couleur("↳ index pas mis à jour (fichier occupé) : nouvel essai dans 3 min", "90"))
                 time.sleep(2)
             except Exception as e:
-                print("\r\033[K      " + couleur("↳ index pas mis à jour : %s" % e, "90"))
+                annonce("      " + couleur("↳ index pas mis à jour : %s" % e, "90"))
                 break
 
 
@@ -1454,7 +1484,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(admin(chemin[len("/__admin/"):], d))
             except Exception as e:
                 # le detail reste dans la console de l'hote, pas dans la reponse
-                print("\r\033[K      " + couleur("↳ gestion des comptes : %s" % e.__class__.__name__, "90"))
+                annonce("      " + couleur("↳ gestion des comptes : %s" % e.__class__.__name__, "90"))
                 return self._json({"ok": False, "erreur": "le partage n'a pas pu le faire"}, 500)
         if chemin == "/__generique":
             # les reperes de generique sont ceux de l'hote: sa machine, ou son compte
@@ -1659,6 +1689,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return _Tranche(f, fin - debut + 1)
 
 
+    def copyfile(self, source, outputfile):
+        """Comme celle d'origine, en comptant ce qui part et qui regarde quoi:
+        c'est ce que la ligne « en direct » de la console affiche."""
+        qui = _qui(self)
+        rel = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path).lstrip("/")
+        video = rel.rsplit(".", 1)[-1].lower() in VIDEO_EXT
+        while True:
+            bloc = source.read(256 * 1024)
+            if not bloc:
+                break
+            outputfile.write(bloc)
+            ACTIVITE.envoye(qui, rel if video else None, len(bloc))
+
+
 class _Tranche:
     """Vue en lecture seule sur une portion de fichier, pour copyfile()."""
 
@@ -1712,7 +1756,7 @@ class Serveur(socketserver.ThreadingTCPServer):
         exc = sys.exc_info()[1]
         if isinstance(exc, (ConnectionError, TimeoutError, socket.timeout)):
             return
-        print("\r\033[K      " + couleur("↳ requête abandonnée : %s" % exc.__class__.__name__, "90"))
+        annonce("      " + couleur("↳ requête abandonnée : %s" % exc.__class__.__name__, "90"))
 
 
 def port_libre(prefere=0, hote="127.0.0.1"):
@@ -1790,6 +1834,12 @@ def trouver_cloudflared():
 
 
 LIEN = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com")
+
+
+def duree_lisible(s):
+    """« 42 s », « 1 min 05 »."""
+    s = int(s)
+    return "%d s" % s if s < 60 else "%d min %02d" % (s // 60, s % 60)
 
 
 # Ce que le serveur repond sur /__sonde: tire au hasard a chaque lancement,
@@ -1988,23 +2038,34 @@ class Tunnel:
     bibliotheque). On envoyait donc a ses potes un lien mort, et le premier
     essai, depuis ce PC, retenait en plus « adresse inconnue » dans la box.
     Desormais: on attend que le nom soit publie et que la sonde revienne par
-    Cloudflare; un lien qui ne se publie pas est abandonne pour un neuf; un
-    refus de Cloudflare (trop de liens demandes) fait patienter, et le dit."""
+    Cloudflare; un refus de Cloudflare (trop de liens demandes) fait
+    patienter, et le dit.
+
+    Depuis le 15/12/2026, Cloudflare publie ses liens neufs avec plusieurs
+    minutes de retard (cloudflared, issue #1835: 4,5 a 7,5 min chez d'autres,
+    parfois 20; ici 4 min 07 puis 5 min 00). On abandonnait chaque lien a 75 s
+    pour en demander un autre — qui repartait de zero: le partage ne pouvait
+    jamais aboutir. Maintenant on attend 3 minutes, puis on donne le lien quand
+    meme, marque « pas encore actif », et on guette son activation: la
+    fenetre dit des qu'il marche. Le garder est la seule facon de passer."""
 
     ATTENTE_ADRESSE = 40        # s pour que cloudflared donne une adresse et se relie
-    ATTENTE_PUBLICATION = 75    # s pour que le nom existe et mene ici
-    ESSAIS = 4                  # liens neufs demandes avant de laisser tomber
+    ATTENTE_PUBLICATION = 180   # s d'attente avant de donner le lien, actif ou pas encore
+    GUET_MAX = 20 * 60          # s pendant lesquels on guette encore son activation
+    ESSAIS = 3                  # liens neufs demandes avant de laisser tomber
 
     def __init__(self, exe, port, sur_pret):
         self.exe, self.port, self.sur_pret = exe, port, sur_pret
         self.proc, self.url, self.q = None, None, None
         self.liens = 0
+        self.recu_a = 0                 # quand Cloudflare a donne l'adresse
+        self._portes, self._hote = [], None
 
     def _evenement(self, genre, texte):
         self.q.put((genre, texte))
 
     def _un_essai(self, protocole=None):
-        """Un lien neuf. Renvoie 'ok', 'trop', 'muet' ou 'non_publie'."""
+        """Un lien neuf. Renvoie 'ok', 'trop', 'muet', 'ok_lent' ou 'en_attente'."""
         self.q = queue.Queue()
         self.url = None
         self.proc = ouvrir_tunnel(self.exe, self.port, self._evenement, protocole)
@@ -2018,6 +2079,7 @@ class Tunnel:
                 continue
             if genre == "lien" and not self.url:
                 self.url = texte
+                self.recu_a = time.time()
                 etape("Tunnel", "adresse reçue, connexion à Cloudflare…")
             elif genre == "enregistre":
                 enregistre = True
@@ -2058,14 +2120,20 @@ class Tunnel:
                     return "ok"
                 if time.time() - route_depuis > 30:
                     return "ok_lent"             # il marche; le nom finit d'arriver dans les DNS
-            etape("Tunnel", "Cloudflare publie l'adresse… %d s" % (time.time() - debut))
-            time.sleep(3)
-        arreter_tunnel(self.proc)
-        return "non_publie"
+            ecoule = time.time() - debut
+            reste = max(0, self.ATTENTE_PUBLICATION - ecoule)
+            etape("Tunnel", "Cloudflare active le lien… %s" % duree_lisible(ecoule) +
+                  (" · tu l'as dans %s au plus tard, actif ou pas" % duree_lisible(reste) if ecoule > 30 else ""))
+            time.sleep(3 if ecoule < 60 else 5)
+        # Trois minutes et toujours rien: le lien n'est pas jete — Cloudflare
+        # finit par l'activer, et en redemander un repartirait de zero. On le
+        # donne, marque « pas encore actif », et on guette son activation.
+        self._portes, self._hote = portes, hote
+        return "en_attente"
 
     def ouvrir(self):
         """Essaie jusqu'a obtenir un lien qui marche. Vrai si c'est le cas."""
-        refus, non_publies = 0, 0
+        refus = 0
         for essai in range(1, self.ESSAIS + 1):
             etape("Tunnel", "ouverture du lien public…" if essai == 1 else "nouveau lien (essai %d/%d)…" % (essai, self.ESSAIS))
             # au deuxieme essai sans reponse, on passe par HTTP/2 (TCP): certains
@@ -2075,6 +2143,11 @@ class Tunnel:
                 self.liens += 1
                 self._annoncer(lent=(r == "ok_lent"))
                 return True
+            if r == "en_attente":
+                self.liens += 1
+                self._annoncer(attente=True)
+                self._guetter()
+                return True
             if r == "trop":
                 refus += 1
                 attente = 60 * (2 if refus == 1 else 5)
@@ -2082,24 +2155,13 @@ class Tunnel:
                 if essai < self.ESSAIS:
                     detail("trop de liens demandés ces dernières minutes · nouvel essai dans %d min" % (attente // 60))
                     self._patienter(attente)
-            elif r == "non_publie":
-                non_publies += 1
-                faite("Tunnel", couleur("adresse jamais publiée par Cloudflare", JAUNE), ok=False)
-                detail("ce lien n'aurait mené qu'à une erreur Cloudflare (1016)" +
-                       (" · on en demande un autre" if essai < self.ESSAIS else ""))
-                if essai < self.ESSAIS:
-                    self._patienter(10)
             else:
                 faite("Tunnel", couleur("pas de réponse de Cloudflare", JAUNE), ok=False)
                 detail("vérifie la connexion internet de ce PC")
                 if essai < self.ESSAIS:
                     self._patienter(10)
         faite("Tunnel", couleur("aucun lien public utilisable", ROUGE), ok=False)
-        if non_publies:
-            detail("Cloudflare crée les liens mais ne les publie pas en ce moment :")
-            detail("ce n'est ni ta connexion ni la bibliothèque. Réessaie plus tard,")
-            detail("ou relance en mode « maison » pour les écrans de ta box.")
-        elif refus:
+        if refus:
             detail("Cloudflare limite les liens gratuits : réessaie dans un quart d'heure.")
         return False
 
@@ -2109,16 +2171,30 @@ class Tunnel:
             etape("Tunnel", "nouvel essai dans %d s…" % (fin - time.time()))
             time.sleep(1)
 
-    def _annoncer(self, lent=False):
-        faite("Tunnel", couleur("en ligne · vérifié depuis internet", VERT) +
-              (couleur(" · nouveau lien, renvoie-le à tes potes", JAUNE) if self.liens > 1 else ""))
+    def _annoncer(self, lent=False, attente=False):
+        if attente:
+            titre_fenetre("Netflox · lien pas encore actif")
+            faite("Tunnel", couleur("lien reçu, pas encore actif chez Cloudflare", JAUNE), ok=False)
+            detail("un retard de Cloudflare sur ses liens neufs depuis le 15/12, pas chez toi :")
+            detail("il s'active tout seul, souvent en 4 à 8 min. Cette fenêtre te prévient.")
+            ATTENTE_LIEN["depuis"] = self.recu_a or time.time()
+        else:
+            ATTENTE_LIEN["depuis"] = None
+            titre_fenetre("Netflox · en ligne · " + self.url.split("://", 1)[1].split(".", 1)[0])
+            faite("Tunnel", couleur("en ligne · vérifié depuis internet", VERT) +
+                  (couleur(" · nouveau lien, renvoie-le à tes potes", JAUNE) if self.liens > 1 else ""))
         encadre(self.url, ROSE)
-        copie_annoncee(self.url)
+        copie_annoncee(self.url, attente)
+        qr_console(self.url, ["Scanne-moi avec ton téléphone", "(l'appareil photo suffit)", ""] +
+                   (["il marchera dès que Cloudflare", "l'aura activé : la fenêtre le dira."] if attente
+                    else ["et Netflox s'ouvre direct,", "de n'importe où."]))
         print()
         info("Qui le voit", "toute personne ayant ce lien, bibliothèque entière", JAUNE)
         info("Durée", "le lien meurt à la fermeture de cette fenêtre")
         info("Comptes", "http://127.0.0.1:%d/comptes.html" % self.port)
-        if lent:
+        if attente:
+            pass
+        elif lent:
             print()
             print("      " + couleur("! Cloudflare répond déjà sur ce lien, mais son nom n'est pas encore", JAUNE))
             print("      " + couleur("  arrivé partout : s'il ne s'ouvre pas chez un pote, qu'il réessaie", JAUNE))
@@ -2131,6 +2207,41 @@ class Tunnel:
         fin_d_ecran()
         self.sur_pret()
 
+    def _guetter(self):
+        """En arriere-plan: des que Cloudflare active le lien, la fenetre le dit.
+        S'arrete si le tunnel tombe ou est remplace, ou au bout de GUET_MAX."""
+        proc, url, portes, hote = self.proc, self.url, self._portes, self._hote
+        depuis = self.recu_a or time.time()
+
+        def actif():
+            if portes:
+                return joignable(url, portes)
+            ips = resolution_publique(hote)
+            return bool(ips) and joignable(url, ips)
+
+        def guet():
+            while proc.poll() is None and self.proc is proc:
+                try:
+                    ok = actif()
+                except Exception:
+                    ok = False
+                if ok:
+                    ATTENTE_LIEN["depuis"] = None
+                    titre_fenetre("Netflox · en ligne · " + url.split("://", 1)[1].split(".", 1)[0])
+                    annonce("   " + couleur("✓", VERT) + "  " + couleur("%-12s" % "Tunnel", "1") + " " +
+                            couleur("le lien marche maintenant", VERT) +
+                            couleur(" · activé par Cloudflare au bout de %s, tu peux l'envoyer" % duree_lisible(time.time() - depuis), GRIS))
+                    return
+                if time.time() - depuis > self.GUET_MAX:
+                    ATTENTE_LIEN["depuis"] = None
+                    annonce("   " + couleur("!", JAUNE) + "  " + couleur("%-12s" % "Tunnel", "1") + " " +
+                            couleur("toujours pas activé après %d min" % (self.GUET_MAX // 60), JAUNE) +
+                            couleur(" · Cloudflare ne l'activera sans doute plus : relance le partage", GRIS))
+                    return
+                time.sleep(10)
+
+        threading.Thread(target=guet, daemon=True).start()
+
     def vivant(self):
         return self.proc is not None and self.proc.poll() is None
 
@@ -2140,29 +2251,81 @@ class Tunnel:
 
 # ------------------------------------------------------------ affichage ----
 # Une ligne par etape, cochee quand elle est faite: « ✓  Index   85 907
-# fichiers · 0,4 s ». Pendant qu'elle travaille, la ligne montre ce qui se
-# passe (un telechargement IMDb), puis se reecrit avec le resultat.
+# fichiers · 0,4 s ». Pendant qu'elle travaille, la ligne tourne (un petit
+# carre qui fait le tour, dans le degrade de la page) et dit ce qui se passe;
+# puis elle se reecrit avec le resultat.
+#
+# Plusieurs fils ecrivent dans la console: le serveur, la reindexation, le
+# tunnel, l'animation, la ligne « en direct ». Tout passe par _CONSOLE, et
+# chaque ligne commence par effacer celle du dessous: rien ne se melange.
 VERT, GRIS, JAUNE, ROUGE, CYAN, ROSE = "92", "90", "93", "91", "96", "95"
 _ANSI = re.compile(r"\033\[[0-9;]*m")
-_LARGEUR = 46
+_LARGEUR = 58
+_CONSOLE = threading.RLock()
+_VIVANTE = False                 # une vraie fenetre: animations et ligne en direct
+_en_cours = None                 # (nom, texte) de l'etape qui travaille
 
 
-def _ligne(signe, code, nom, texte, fin="\n"):
-    print("\r\033[K   " + couleur(signe, code) + "  " + couleur("%-12s" % nom, "1") + " " + texte,
-          end=fin, flush=True)
+def _afficher(texte):
+    with _CONSOLE:
+        sys.stdout.write(texte)
+        sys.stdout.flush()
+
+
+def titre_fenetre(texte):
+    """Le titre de la fenetre dit ou en est le partage, meme reduite dans la
+    barre des taches."""
+    if _VIVANTE:
+        _afficher("\033]0;%s\007" % texte)
+
+
+def annonce(texte):
+    """Une ligne d'un autre fil (reindexation, erreur): elle prend la place de
+    la ligne vivante du bas, qui se redessine dessous au tour suivant."""
+    _afficher("\r\033[K" + texte + "\n")
+
+
+def _ligne(signe, nom, texte, fin="\n"):
+    _afficher("\r\033[K   " + signe + "  " + couleur("%-12s" % nom, "1") + " " + texte + fin)
+
+
+_TOUR = "▖▘▝▗"
+
+
+def _toupie(k):
+    r, g, b = _melange(_ROSE, _VIOLET, (math.sin(k / 3) + 1) / 2)
+    return "\033[1;38;2;%d;%d;%dm%s\033[0m" % (r, g, b, _TOUR[k % 4])
 
 
 def etape(nom, texte):
-    """Une etape en cours: reecrite par la suivante."""
-    _ligne("·", GRIS, nom, couleur(texte, GRIS), fin="")
+    """Une etape en cours: reecrite par la suivante, et animee."""
+    global _en_cours
+    with _CONSOLE:
+        _en_cours = (nom, texte)
+        _ligne(_toupie(0) if _VIVANTE else couleur("·", GRIS), nom, couleur(texte, GRIS), fin="")
 
 
 def faite(nom, texte, ok=True):
-    _ligne("✓" if ok else "!", VERT if ok else JAUNE, nom, texte)
+    global _en_cours
+    with _CONSOLE:
+        _en_cours = None
+        _ligne(couleur("✓", VERT) if ok else couleur("!", JAUNE), nom, texte)
 
 
 def detail(texte, code=GRIS):
-    print("      " + couleur("↳ ", GRIS) + couleur(texte, code))
+    _afficher("\r\033[K      " + couleur("↳ ", GRIS) + couleur(texte, code) + "\n")
+
+
+def _animer():
+    """Fait tourner le signe de l'etape en cours, dix fois par seconde."""
+    k = 0
+    while True:
+        time.sleep(0.09)
+        k += 1
+        with _CONSOLE:
+            if _en_cours:
+                nom, texte = _en_cours
+                _ligne(_toupie(k), nom, couleur(texte, GRIS), fin="")
 
 
 def milliers(n):
@@ -2173,17 +2336,30 @@ def secondes(t):
     return ("%.1f s" % t).replace(".", ",")
 
 
-# Le logo en blocs, dans le degrade de la page: du rose de l'accent au violet.
+def octets_lisibles(n):
+    for unite, taille in (("Go", 1 << 30), ("Mo", 1 << 20), ("Ko", 1 << 10)):
+        if n >= taille:
+            return ("%.1f %s" % (n / taille, unite)).replace(".", ",")
+    return "%d o" % n
+
+
+# Le logo, dessine en pixels (8 de haut) et rendu en demi-blocs: quatre lignes
+# de console, des jambages de deux colonnes. Degrade de la page, du rose de
+# l'accent au violet, un peu plus sombre vers le bas pour lui donner du relief.
 _LOGO = {
-    "N": ["█▄  █", "█ █ █", "█  ▀█"],
-    "E": ["█▀▀▀", "█▀▀ ", "█▄▄▄"],
-    "T": ["▀█▀", " █ ", " █ "],
-    "F": ["█▀▀▀", "█▀▀ ", "█   "],
-    "L": ["█   ", "█   ", "█▄▄▄"],
-    "O": ["█▀▀█", "█  █", "█▄▄█"],
-    "X": ["▀▄ ▄▀", "  █  ", "▄▀ ▀▄"],
+    "N": ["##....##", "###...##", "####..##", "##.##.##", "##..####", "##...###", "##....##", "##....##"],
+    "E": ["######", "######", "##....", "#####.", "#####.", "##....", "######", "######"],
+    "T": ["########", "########", "...##...", "...##...", "...##...", "...##...", "...##...", "...##..."],
+    "F": ["######", "######", "##....", "#####.", "#####.", "##....", "##....", "##...."],
+    "L": ["##....", "##....", "##....", "##....", "##....", "##....", "######", "######"],
+    "O": [".######.", "########", "##....##", "##....##", "##....##", "##....##", "########", ".######."],
+    "X": ["##....##", ".##..##.", "..####..", "...##...", "...##...", "..####..", ".##..##.", "##....##"],
 }
 _ROSE, _VIOLET = (255, 77, 141), (124, 92, 255)
+
+
+def _melange(a, b, t):
+    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
 def degrade(texte, debut=_ROSE, fin=_VIOLET, gras=True):
@@ -2194,27 +2370,101 @@ def degrade(texte, debut=_ROSE, fin=_VIOLET, gras=True):
         if c == " ":
             out += c
             continue
-        r, g, b = (round(debut[x] + (fin[x] - debut[x]) * k / n) for x in range(3))
-        out += "[%s38;2;%d;%d;%dm%s" % ("1;" if gras else "", r, g, b, c)
-    return out + "[0m"
+        r, g, b = _melange(debut, fin, k / n)
+        out += "\033[%s38;2;%d;%d;%dm%s" % ("1;" if gras else "", r, g, b, c)
+    return out + "\033[0m"
+
+
+def _logo_lignes():
+    """Les quatre lignes du logo, sans couleur."""
+    pixels = ["  ".join(_LOGO[l][r] for l in "NETFLOX") for r in range(8)]
+    out = []
+    for y in range(0, 8, 2):
+        haut, bas = pixels[y], pixels[y + 1]
+        out.append("".join("█" if a == "#" and b == "#" else "▀" if a == "#" else "▄" if b == "#" else " "
+                           for a, b in zip(haut, bas)))
+    return out
+
+
+def _logo_colore(lignes, reflet=None):
+    """Le degrade, et, si reflet est une colonne, une bande claire qui y passe."""
+    largeur = max(len(l) for l in lignes)
+    out = []
+    for y, l in enumerate(lignes):
+        ombre = 1 - 0.09 * y
+        s = ""
+        for x, c in enumerate(l):
+            if c == " ":
+                s += c
+                continue
+            r, g, b = (v * ombre for v in _melange(_ROSE, _VIOLET, x / max(1, largeur - 1)))
+            if reflet is not None:
+                lum = max(0.0, 1 - abs(x - reflet - y * 2) / 5)
+                r, g, b = (v + (255 - v) * lum * 0.85 for v in (r, g, b))
+            s += "\033[1;38;2;%d;%d;%dm%s" % (r, g, b, c)
+        out.append(s + "\033[0m")
+    return out
 
 
 def entete():
-    lignes = ["  ".join(_LOGO[l][r] for l in "NETFLOX") for r in range(3)]
+    lignes = _logo_lignes()
     print()
-    for l in lignes:
-        print("   " + degrade(l))
-    print("   " + couleur("partage de la bibliothèque", GRIS))
+    if _VIVANTE:
+        # le logo apparait, puis un reflet le traverse une fois
+        for l in _logo_colore(lignes):
+            _afficher("   " + l + "\n")
+            time.sleep(0.05)
+        largeur = len(lignes[0])
+        for reflet in range(-8, largeur + 10, 3):
+            _afficher("\033[%dA" % len(lignes) + "".join("\r   " + l + "\n" for l in _logo_colore(lignes, reflet)))
+            time.sleep(0.016)
+        _afficher("\033[%dA" % len(lignes) + "".join("\r   " + l + "\n" for l in _logo_colore(lignes)))
+    else:
+        for l in _logo_colore(lignes):
+            print("   " + l)
+    print()
+    print("   " + couleur("Partage de ta bibliothèque", "1") + couleur("  ·  ", GRIS) +
+          couleur(time.strftime("%d/%m/%Y, %H:%M"), GRIS))
+    print("   " + couleur("─" * _LARGEUR, GRIS))
     print()
 
 
 def encadre(url, code):
     """Le lien, bien visible: c'est la seule chose a copier."""
     large = len(url) + 6
+    teinte = {"96": (97, 214, 214), "95": _ROSE}.get(code, _ROSE)
+    t = "38;2;%d;%d;%d" % teinte
     print()
-    print("      " + couleur("╭" + "─" * large + "╮", code))
-    print("      " + couleur("│", code) + "   " + couleur(url, "1;" + code) + "   " + couleur("│", code))
-    print("      " + couleur("╰" + "─" * large + "╯", code))
+    print("      " + couleur("╭" + "─" * large + "╮", t))
+    print("      " + couleur("│", t) + "   " + couleur(url, "1;" + t) + "   " + couleur("│", t))
+    print("      " + couleur("╰" + "─" * large + "╯", t))
+
+
+def qr_console(url, legende):
+    """Le QR code du lien, a scanner avec l'appareil photo du telephone. Noir
+    sur blanc, avec sa marge: les telephones le lisent sur n'importe quel fond.
+    Une legende a cote, au milieu, si la fenetre est assez large."""
+    try:
+        import qr
+        lignes = qr.lignes_console(url)
+    except Exception:
+        return
+    try:
+        colonnes = shutil.get_terminal_size((100, 30)).columns
+    except Exception:
+        colonnes = 100
+    a_cote = colonnes >= 6 + len(lignes[0]) + 4 + max(len(l) for l in legende)
+    milieu = len(lignes) // 2 - len(legende) // 2
+    print()
+    for i, l in enumerate(lignes):
+        s = "      " + "\033[38;2;10;10;16;48;2;255;255;255m" + l + "\033[0m"
+        if a_cote and 0 <= i - milieu < len(legende):
+            texte = legende[i - milieu]
+            s += "    " + (couleur(texte, "1") if i == milieu else couleur(texte, GRIS))
+        print(s)
+    if not a_cote:
+        for texte in legende:
+            print("      " + couleur(texte, GRIS))
 
 
 def info(nom, texte, code=GRIS):
@@ -2230,11 +2480,106 @@ def copier(texte):
         return False
 
 
-def copie_annoncee(url):
+def copie_annoncee(url, attente=False):
     if copier(url):
-        print("      " + couleur("✓ copié dans le presse-papier", VERT))
+        print("      " + couleur("✓ copié dans le presse-papier", VERT) +
+              couleur(" · envoie-le, il marchera dès que Cloudflare l'active" if attente else " · colle-le à tes potes", GRIS))
     else:
         print("      " + couleur("copie ce lien pour le partager", GRIS))
+
+
+# -------------------------------------------------------- en direct --------
+class _Activite:
+    """Ce que la ligne « en direct » raconte: combien d'appareils sont la, qui
+    regarde quoi, combien est parti. En memoire seulement: rien n'est ecrit."""
+
+    def __init__(self):
+        self.verrou = threading.Lock()
+        self.vus = {}            # adresse -> derniere requete
+        self.lectures = {}       # adresse -> (serie, dernier morceau de video)
+        self.octets = 0
+        self.debut = time.time()
+
+    def envoye(self, qui, rel, n):
+        maintenant = time.time()
+        with self.verrou:
+            self.vus[qui] = maintenant
+            self.octets += n
+            if rel:
+                morceaux = rel.split("/")
+                if len(morceaux) >= 3 and morceaux[0] in DOSSIERS_MEDIA and morceaux[2] not in ("edits", "edit"):
+                    self.lectures[qui] = (morceaux[1], maintenant)
+
+    def resume(self):
+        maintenant = time.time()
+        with self.verrou:
+            appareils = sum(1 for t in self.vus.values() if maintenant - t < 120)
+            series = {}
+            for serie, t in self.lectures.values():
+                if maintenant - t < 25:
+                    series[serie] = series.get(serie, 0) + 1
+            return appareils, series, self.octets, maintenant - self.debut
+
+
+ACTIVITE = _Activite()
+ATTENTE_LIEN = {"depuis": None}     # le lien est donne mais Cloudflare ne l'a pas encore active
+
+
+def titre_lisible(dossier):
+    """« mushoku-tensei-1080p-vostfr-multisub » -> « Mushoku Tensei »."""
+    t = re.sub(r"[-_ ]?(2160p|1080p|720p|480p|vostfr|vf|vo|multisub|multi)\b", " ", dossier, flags=re.I)
+    t = re.sub(r"[-_]+", " ", t).strip()
+    return " ".join(m[:1].upper() + m[1:] for m in t.split()) or dossier
+
+
+def ligne_direct():
+    """La derniere ligne de la fenetre, redessinee en place: « ● En direct ·
+    2 appareils · ▶ Mushoku Tensei · 1,2 Go envoyés · depuis 14 min »."""
+    if not _VIVANTE:
+        return
+    appareils, series, envoyes, depuis = ACTIVITE.resume()
+    pouls = "●" if int(time.time() * 2) % 2 == 0 else "○"
+    if ATTENTE_LIEN["depuis"]:
+        morceaux = [couleur(pouls, JAUNE) + " " + couleur("Lien pas encore actif", "1") +
+                    couleur(" · Cloudflare l'active (%s)" % duree_lisible(time.time() - ATTENTE_LIEN["depuis"]), GRIS)]
+    else:
+        morceaux = [couleur(pouls, VERT) + " " + couleur("En direct", "1")]
+    if appareils:
+        morceaux.append("%d appareil%s" % (appareils, "s" if appareils > 1 else ""))
+    else:
+        morceaux.append(couleur("personne pour l'instant", GRIS))
+    if series:
+        noms = ", ".join(titre_lisible(s) + (" ×%d" % n if n > 1 else "") for s, n in sorted(series.items()))
+        morceaux.append(degrade("▶", gras=True) + " " + noms)
+    if envoyes:
+        morceaux.append(couleur(octets_lisibles(envoyes) + " envoyés", GRIS))
+    morceaux.append(couleur("depuis " + duree_lisible(depuis), GRIS))
+    texte = couleur("  ·  ", GRIS).join(morceaux)
+    try:
+        colonnes = shutil.get_terminal_size((100, 30)).columns
+    except Exception:
+        colonnes = 100
+    # trop long pour la fenetre: on coupe le texte visible, pas les couleurs
+    if len(_ANSI.sub("", texte)) + 4 > colonnes:
+        texte = _couper(texte, colonnes - 5)
+    with _CONSOLE:
+        if _en_cours is None:
+            sys.stdout.write("\r\033[K   " + texte)
+            sys.stdout.flush()
+
+
+def _couper(texte, n):
+    out, vus = "", 0
+    for morceau in re.split(r"(\033\[[0-9;]*m)", texte):
+        if morceau.startswith("\033["):
+            out += morceau
+            continue
+        reste = n - vus
+        if reste <= 0:
+            break
+        out += morceau[:reste]
+        vus += min(len(morceau), reste)
+    return out + "…\033[0m"
 
 
 # ----------------------------------------------------------------- mode ----
@@ -2359,16 +2704,24 @@ def rafraichir_notes():
 
 # ----------------------------------------------------------------- main ----
 def main():
+    global _VIVANTE
     os.system("")                               # active les couleurs sur la console Windows
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+    # une vraie fenetre: le logo s'anime, les etapes tournent, le bas vit.
+    # Redirige vers un fichier, ou NETFLOX_SOBRE=1: du texte simple.
+    _VIVANTE = sys.stdout.isatty() and not os.environ.get("NETFLOX_SOBRE")
+    if _VIVANTE:
+        threading.Thread(target=_animer, daemon=True).start()
+    titre_fenetre("Netflox · démarrage…")
     entete()
 
     mode = mode_demande() or demander_mode()
-    if mode is None:
-        return 1
+    if mode is None:                            # fenetre fermee ou Ctrl+C au choix: rien de grave
+        print("   " + couleur("Annulé : rien n'a été partagé.", GRIS))
+        return 0
     print()
 
     rafraichir_notes()
@@ -2393,7 +2746,12 @@ def main():
 def fin_d_ecran():
     print()
     print("   " + couleur("─" * _LARGEUR, GRIS))
-    print("   " + couleur("●", VERT) + " Partage en cours" + couleur("  ·  Ctrl+C pour arrêter", GRIS))
+    print("   " + couleur("Ctrl+C", "1") + couleur(" ou la croix pour arrêter le partage", GRIS))
+    if not _VIVANTE:
+        print("   " + couleur("●", VERT) + " Partage en cours")
+    else:
+        print()
+        ligne_direct()
 
 
 def partage_local():
@@ -2404,11 +2762,13 @@ def partage_local():
     threading.Thread(target=serveur.serve_forever, daemon=True).start()
     url = "http://%s:%d" % (adresse_locale(), port)
     faite("Serveur", "prêt sur ton réseau " + couleur("(box uniquement)", GRIS))
+    titre_fenetre("Netflox · en ligne sur ta box")
     encadre(url, CYAN)
     if port != 8000:
         # le lien habituel ne marchera pas: autant le savoir avant les invites
         print("      " + couleur("! Le port 8000 est pris par un autre logiciel : ce lien n'est pas celui d'habitude.", JAUNE))
     copie_annoncee(url)
+    qr_console(url, ["Scanne-moi avec ton téléphone", "(appareil photo, sur la même box)", "", "et Netflox s'ouvre direct."])
     print()
     info("Où l'ouvrir", "téléphone, télé, PC… sur la même box")
     info("Sur ce PC", "http://127.0.0.1:%d" % port)
@@ -2446,9 +2806,10 @@ def partage_internet():
     try:
         ouvert = tunnel.ouvrir()
     except KeyboardInterrupt:
-        print()
+        faite("Tunnel", couleur("annulé", GRIS), ok=False)
         _nettoyer(serveur, tunnel)
         faite("Arrêt", couleur("partage arrêté", GRIS))
+        titre_fenetre("Netflox · arrêté")
         return 0
     if not ouvert:
         print()
@@ -2483,27 +2844,29 @@ def attendre(serveur, tunnel):
         while True:
             if tunnel is not None and not tunnel.vivant():
                 if essais >= 5:
-                    print()
+                    _afficher("\r\033[K")
                     faite("Tunnel", couleur("fermé", ROUGE), ok=False)
                     break
                 if time.time() - stable_depuis > 600:
                     essais = 0                       # il avait tenu: on repart de zero
                 essais += 1
                 attente = min(60, 5 * 2 ** (essais - 1))
-                print()
+                _afficher("\r\033[K")
                 faite("Tunnel", couleur("coupé · nouvel essai dans %d s (%d/5)" % (attente, essais), JAUNE), ok=False)
                 time.sleep(attente)
                 if not tunnel.ouvrir():
                     break
                 stable_depuis = time.time()
                 continue
+            ligne_direct()
             time.sleep(0.5)
     except KeyboardInterrupt:
-        print()
+        _afficher("\r\033[K")
 
     etape("Arrêt", "fermeture…")
     _nettoyer(serveur, tunnel)
     faite("Arrêt", couleur("partage arrêté", GRIS))
+    titre_fenetre("Netflox · arrêté")
 
 
 # ------------------------------------------------------------ la fermeture --

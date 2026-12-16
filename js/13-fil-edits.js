@@ -256,7 +256,13 @@ function edRate(){
   const v = store.get('edRate', 1);
   return ED_RATES.includes(v) ? v : 1;
 }
-function paintEdRate(){ $('#edRate').textContent = (edRate() + '').replace('.', ',') + '×'; }
+function paintEdRate(){
+  const b = $('#edRate'), txt = (edRate() + '').replace('.', ',') + '×';
+  b.textContent = txt;
+  b.classList.toggle('vite', edRate() !== 1);
+  b.setAttribute('aria-label', 'Vitesse de lecture : ' + txt);
+  b.title = 'Vitesse : ' + txt + ' (cliquer pour changer)';
+}
 
 /** Format, poids, et la definition reelle des que le fichier l'a annoncee. */
 function edLegende(e, v){
@@ -517,7 +523,7 @@ const ED_RETRI_PALIER = 15;
 const ED_RETRI_MIN = 8;      // en dessous, la queue est trop courte pour valoir le detour
 function edRetrier(){
   // le fil d'un episode est fige: on ne rebat pas sa queue
-  if (!edCtx || ED.hidden || edCible !== null || edCtx.episode) return;
+  if (!edCtx || ED.hidden || edCible !== null || edCtx.episode || edCtx.aimes) return;
   const depart = edCtx.i + 3;        // i-1 a i+2 sont charges: on les laisse
   if (depart < 0 || edCtx.list.length - depart < ED_RETRI_MIN) return;
   /* Le tirage porte sur la bibliotheque entiere, pas sur le seul suffixe: les
@@ -559,6 +565,61 @@ function openEditsTous(depart){
   if (!edits.length) return toast('Aucun edit dans la bibliothèque', 'bad');
   edSpoilsVisibles = false;
   edOuvrir(edits, 'Tous les edits', depart);
+}
+/* ------------------------------------------------ coups de coeur ------
+ * Un edit aime a ete vu: le fil le renvoie donc loin derriere les nouveaux,
+ * et le like semblait ne servir qu'a le faire disparaitre. La pastille du
+ * haut les rassemble: les coups de coeur de la serie (ou de toute la
+ * bibliotheque), du plus recent au plus ancien, sans rien cacher — on les a
+ * deja tous vus. Un coeur retire ici laisse l'edit en place jusqu'a la
+ * prochaine ouverture: il ne disparait pas sous le doigt. */
+function edAimesDe(edits){
+  const st = edStats();
+  return edits.filter(e => st[e.rel] && st[e.rel].j).sort((x, y) => st[y.rel].j - st[x.rel].j);
+}
+/** Arrete le fil en cours sans le fermer: on en ouvre un autre a sa place. */
+function edSuspendre(){
+  edDwellFin();
+  edStatsEcrire();
+  clearTimeout(edCibleT); edCible = null;
+  clearTimeout(edVuT);
+  edFree(new Set());
+}
+function edBasculerAimes(){
+  if (!edCtx || edCtx.episode) return;
+  if (edCtx.aimes){                          // retour au fil, rebattu comme a l'ouverture
+    const serie = edCtx.serie;
+    edSuspendre();
+    if (serie && S.byKey.get(serie)) openEdits(serie); else openEditsTous();
+    return;
+  }
+  const portee = edCtx.tous, serie = edCtx.serie, l = edAimesDe(portee);
+  if (!l.length) return toast('Aucun coup de cœur ici pour l’instant : touche le cœur d’un edit', '');
+  edSuspendre();
+  const a = serie && S.byKey.get(serie);
+  edSpoilsVisibles = true;
+  edOuvrir(l, 'Coups de cœur' + (a ? ' · ' + a.title : ''), 0, null, false, true);
+  edCtx.aimes = true;
+  edCtx.portee = portee;
+  if (serie) edCtx.serie = serie;
+  $('#edSpoil').hidden = true;
+  // sous le nom de l'oeuvre: ou l'on est, puisque le nom change avec l'edit
+  $('#edSub').textContent = fmtCount(l.length, 'coup de cœur', 'coups de cœur');
+  paintEdAimes();
+}
+function paintEdAimes(){
+  const b = $('#edAimes');
+  if (!b) return;
+  if (!edCtx || edCtx.episode){ b.hidden = true; return; }
+  const n = edAimesDe(edCtx.aimes ? edCtx.portee : edCtx.tous).length;
+  b.hidden = !n && !edCtx.aimes;
+  b.classList.toggle('on', !!edCtx.aimes);
+  b.setAttribute('aria-pressed', edCtx.aimes ? 'true' : 'false');
+  // comme la pastille des spoilers: elle dit ce qu'elle fait
+  $('#edAimesTxt').textContent = edCtx.aimes ? 'Tout le fil' : String(n);
+  b.title = edCtx.aimes ? 'Revenir à tout le fil'
+    : 'Revoir ' + fmtCount(n, 'coup de cœur', 'coups de cœur') + (edCtx.serie ? ' de cette série' : '');
+  b.setAttribute('aria-label', b.title);
 }
 /* ------------------------------------------------- sans spoiler -------
  * Un edit montre l'histoire jusqu'a un episode, note dans annoter-edits.html.
@@ -629,7 +690,7 @@ function paintEdSpoil(caches){
  * melent a la suite seulement; masques, ils sont retires, sans rien remuer —
  * et si l'on etait sur l'un d'eux, on passe au suivant encore permis. */
 function edBasculerSpoils(){
-  if (!edCtx || edCtx.episode) return;
+  if (!edCtx || edCtx.episode || edCtx.aimes) return;
   edSpoilsVisibles = !edSpoilsVisibles;
   const avant = edCtx.list, i = Math.max(0, edCtx.i), courant = avant[i];
   const tri = filtrerSpoils(edCtx.tous);
@@ -728,12 +789,13 @@ function openEditsEpisode(rel, depuisRel, quandMeme){
   $('#edSpoil').hidden = true;
 }
 
-function edOuvrir(edits, defaut, depart, garderRel, priorite){
+function edOuvrir(edits, defaut, depart, garderRel, priorite, fige){
   edPurgerStats();
   const tous = edits;
   const tri = filtrerSpoils(edits);
   if (edSpoilsVisibles){ tri.garder = edits; tri.caches = 0; }
-  const file = fileEdits(tri.garder, edVus(), edContexte());
+  // fige: l'ordre donne est celui du fil (les coups de coeur, du plus recent)
+  const file = fige ? { list: tri.garder.slice() } : fileEdits(tri.garder, edVus(), edContexte());
   if (priorite) file.list = prioriserDebloques(file.list, tri.place);
   edCtx = { list: file.list, i: -1, defaut, tous, priorite: !!priorite };
   $('#edSpoil').hidden = false;
@@ -749,6 +811,7 @@ function edRendre(caches, start){
   const neufs = edCtx.list.filter(e => !vus[e.rel]).length;
   const revus = edCtx.list.length - neufs;
   paintEdSpoil(caches);
+  paintEdAimes();
   edPeindreNom(null);
   $('#edSub').textContent = fmtCount(edCtx.list.length, 'edit', 'edits') +
     // « en tete » seulement depuis une oeuvre, ou prioriserDebloques les y met;
@@ -765,6 +828,7 @@ function edRendre(caches, start){
   }
   $('#edHint').hidden = true;
   $('#edProg').style.width = '0';
+  $('#edRail').scrollTop = 0;
   $('#edRail').innerHTML = edCtx.list.map((e,i) =>
     '<section class="ed-slide paused" data-i="' + i + '">' +
       '<video playsinline loop preload="none"></video>' +
@@ -801,8 +865,14 @@ function closeEdits(){
   if (edObs){ edObs.disconnect(); edObs = null; }
   edFree(new Set());
   edCtx = null;
+  /* Vide et remis en haut AVANT d'etre cache. Chrome garde la position d'un
+     element qu'on cache et la lui rend quand il reapparait: le fil suivant,
+     rebattu, s'ouvrait ainsi 19 ecrans plus bas, sur « 20 / 40 », la ou
+     l'on avait quitte le precedent. */
+  const rail = $('#edRail');
+  rail.innerHTML = '';
+  rail.scrollTop = 0;
   ED.hidden = true;
-  $('#edRail').innerHTML = '';
   $('#edProg').style.width = '0';
   document.body.style.overflow = '';
 }
@@ -943,8 +1013,10 @@ function edBasculerAime(){
   if (!e) return;
   const s = edStatDe(e.rel);
   s.j = s.j ? 0 : Date.now();
+  s.jt = Date.now();                  // l'heure de la decision: la fusion du compte la suit
   edStatsMarquer();
   paintEdAime(true);
+  paintEdAimes();
   toast(s.j ? 'Ajouté à tes coups de cœur' : 'Retiré de tes coups de cœur', s.j ? 'ok' : '');
 }
 function paintEdAime(anime){
@@ -970,11 +1042,15 @@ function paintEdMute(){
   b.setAttribute('aria-label', muet ? 'Activer le son' : 'Couper le son');
   const n = edVolume();
   $('#edVolFill').style.height = (n * 100) + '%';
+  $('#edVolPct').textContent = Math.round(n * 100);
   $('#edVolBar').setAttribute('aria-valuenow', Math.round(n * 100));
+  $('#edVolBar').setAttribute('aria-valuetext', muet ? 'coupé' : Math.round(n * 100) + ' %');
+  $('.ed-volwrap').classList.toggle('muet', muet);
 }
 
 $('#edClose').addEventListener('click', closeEdits);
 $('#edSpoil').addEventListener('click', edBasculerSpoils);
+$('#edAimes').addEventListener('click', edBasculerAimes);
 
 $('#edJaime').addEventListener('click', edBasculerAime);
 $('#edMute').addEventListener('click', () => {

@@ -41,6 +41,7 @@ import sys
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 
 RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -309,6 +310,9 @@ def index_series(chemin, notes):
 # ------------------------------------------------------- le travail -------
 
 MAX_CANDIDATS = 25
+# Monte quand la facon de reconnaitre change: les dossiers deja essayes en vain
+# sont alors retentes une fois, sans attendre la semaine.
+ESSAIS_VERSION = 2
 
 def a_identifier(videos, series):
     """Les dossiers qui portent des episodes mais n'ont pas encore de fiche."""
@@ -334,7 +338,7 @@ def a_identifier(videos, series):
     return out
 
 
-def candidats_series(chemin_noms, manquantes, notes):
+def candidats_series(chemin_noms, manquantes, notes, exacts=None):
     """Pour chaque dossier, les fiches IMDb qui pourraient etre la sienne.
 
     On ratisse large, exprès. Un dossier ne porte presque jamais le titre exact:
@@ -355,6 +359,8 @@ def candidats_series(chemin_noms, manquantes, notes):
 
     lots = {}
     for dossier, nom in manquantes.items():
+        if exacts is not None:                    # celles qui portent exactement ce nom
+            exacts[dossier] = {f[0] for f in index.get(nom, [])}
         premier = nom.split(" ", 1)[0]
         proches = set()
         proches.update(cle for cle in cles
@@ -381,7 +387,7 @@ TOLERANCE_EMPREINTE = 0.4
 MIN_EMPREINTE = 5
 
 
-def trancher(manquantes, lots, series, plan, notes, videos, log):
+def trancher(manquantes, lots, series, plan, notes, videos, log, exacts=None, tvmaze=None):
     """Choisit la fiche de chaque dossier, ou n'en choisit aucune.
 
     Deux preuves possibles, dans cet ordre:
@@ -391,6 +397,12 @@ def trancher(manquantes, lots, series, plan, notes, videos, log):
         elle. Aucune autre serie ne peut y arriver par hasard.
       - a defaut — un dossier tout neuf n'a aucune note a comparer — la note de
         la serie elle-meme, si elle ne designe qu'un seul candidat.
+      - sinon, le nom: une seule fiche qui porte exactement le nom du dossier
+        (ou que TVmaze donne pour ce nom), et dont la grille d'IMDb contient
+        tous les episodes du dossier. Ou, si IMDb n'a pas encore la liste des
+        episodes d'une serie toute neuve, le meme nom exact ET la meme fiche
+        chez TVmaze: deux sources qui s'accordent. Avant, un dossier tout neuf
+        restait « a identifier a la main » a chaque lancement.
 
     Sans preuve on ne decide rien et on le dit. Une note posee sur la mauvaise
     serie serait bien pire qu'une case vide: elle ne se verrait pas."""
@@ -426,6 +438,9 @@ def trancher(manquantes, lots, series, plan, notes, videos, log):
             if len(sur) == 1:
                 choix = (sur[0][0], sur[0][1])
                 preuve = "note de la serie"
+        if choix is None and not stock and attendue is None:
+            choix, preuve = par_le_nom(dossier, lots.get(dossier, []), plan, videos,
+                                       (exacts or {}).get(dossier, set()), (tvmaze or {}).get(dossier))
         if choix:
             series[dossier] = {"tconst": choix[0], "titre": choix[1]}
             log("identifiee : %-38s %-11s %s  (%s)"
@@ -437,6 +452,29 @@ def trancher(manquantes, lots, series, plan, notes, videos, log):
                 % (dossier[:38], "%d fiche(s) possible(s), aucune ne se confirme" % n
                    if n else "aucune fiche trouvee"))
     return retenus
+
+
+def par_le_nom(dossier, lot, plan, videos, exacts, tv):
+    """(tconst, titre), preuve — ou (None, None). Voir trancher()."""
+    locaux = [se for se in (saison_episode(r) for r in episodes_locaux(os.path.join(videos, dossier))) if se]
+    if not locaux:
+        return None, None
+
+    def couvre(tc):
+        grille = plan.get(tc) or {}
+        return all("%d.%d" % se in grille for se in locaux)
+
+    nommes = [f for f in lot if f[0] in exacts or f[0] == tv]
+    sur = [f for f in nommes if couvre(f[0])]
+    if len(sur) > 1 and tv in {f[0] for f in sur}:
+        sur = [f for f in sur if f[0] == tv]     # deux homonymes (un remake): TVmaze departage
+    if len(sur) == 1:
+        return (sur[0][0], sur[0][1]), "nom et liste des episodes" + (" (TVmaze)" if sur[0][0] == tv else "")
+    # serie trop neuve pour qu'IMDb ait ses episodes: le nom exact et TVmaze d'accord
+    if tv and tv in exacts and not any(couvre(f[0]) for f in nommes):
+        f = next(f for f in lot if f[0] == tv)
+        return (f[0], f[1]), "meme nom chez IMDb et TVmaze"
+    return None, None
 
 
 def appliquer(videos, series, plan, notes, titres, log, bavard=False):
@@ -457,8 +495,6 @@ def appliquer(videos, series, plan, notes, titres, log, bavard=False):
         if not os.path.isdir(chemin):
             continue
         grille = plan.get(fiche["tconst"], {})
-        if not grille:
-            continue
         sc_chemin = os.path.join(chemin, ACCOMPAGNEMENT)
         sc = lire_json(sc_chemin, None)
         if sc is None and os.path.exists(sc_chemin):
@@ -471,12 +507,19 @@ def appliquer(videos, series, plan, notes, titres, log, bavard=False):
             log(couleur("illisible, laisse tel quel :", "91") + " " + dossier)
             continue
 
+        # la note de la serie elle-meme: seulement si la case est vide
+        note_serie = None
+        if not isinstance(sc.get("note_imdb"), (int, float)):
+            note_serie = note_de(notes, fiche["tconst"])
+            if note_serie is not None:
+                a += 1
+
         stock = dict(sc.get("notes_episodes_imdb") or {})
         noms = dict(sc.get("titres_episodes") or {})
         avant_n, avant_t = dict(stock), dict(noms)
         orphelins = 0
 
-        for rel in episodes_locaux(chemin):
+        for rel in (episodes_locaux(chemin) if grille else ()):
             se = saison_episode(rel)
             tc = grille.get("%d.%d" % se) if se else None
             note = note_de(notes, tc) if tc else None
@@ -502,11 +545,15 @@ def appliquer(videos, series, plan, notes, titres, log, bavard=False):
             log(couleur("sans note :", "93") + " %-38s %d episode(s) hors de la fiche %s"
                 % (dossier[:38], orphelins, fiche["tconst"]))
 
-        if stock == avant_n and noms == avant_t:
+        if stock == avant_n and noms == avant_t and note_serie is None:
             continue
-        cles = {"notes_episodes_imdb": {k: stock[k] for k in sorted(stock)}}
-        if noms:
+        cles = {}
+        if stock != avant_n:
+            cles["notes_episodes_imdb"] = {k: stock[k] for k in sorted(stock)}
+        if noms != avant_t:
             cles["titres_episodes"] = {k: noms[k] for k in sorted(noms)}
+        if note_serie is not None:
+            cles["note_imdb"] = note_serie
         ecrire_cles(sc_chemin, cles, sc)
     return a, r, t, sans
 
@@ -593,6 +640,21 @@ def _tvmaze(chemin):
         return json.loads(r.read().decode("utf-8"))
 
 
+def fiche_tvmaze(nom):
+    """Le tconst que TVmaze donne pour ce nom (son premier resultat qui en a
+    un) et son titre, ou (None, None). TVmaze cherche large et connait les
+    titres romanises des animes: « seitokai ni mo ana wa aru » -> tt43650242."""
+    try:
+        for r in _tvmaze("/search/shows?q=" + urllib.parse.quote(nom))[:3]:
+            show = r.get("show") or {}
+            tc = (show.get("externals") or {}).get("imdb")
+            if tc and re.fullmatch(r"tt\d+", tc):
+                return tc, show.get("name") or nom
+    except Exception:
+        pass
+    return None, None
+
+
 def titres_tvmaze(tconst, cache):
     """{"3.1": "Burn Bright, Mad Dog", ...}, garde trois jours. {} si TVmaze
     ne connait pas la serie; None si le reseau n'a pas repondu."""
@@ -675,6 +737,20 @@ def titres_anglais(videos, series, log):
     return total
 
 
+def moitie_anglaise(titre):
+    """« My Moon My Man / Watashi no tsuki, watashi no koi » -> « My Moon My
+    Man ». IMDb donne parfois les deux langues d'un coup; on garde l'anglais
+    quand une moitie l'est surement et que l'autre est du japonais romanise.
+    Sinon le titre reste tel quel (TVmaze s'en chargera s'il est romanise)."""
+    moities = [m.strip() for m in str(titre).split(" / ")]
+    if len(moities) != 2 or not all(moities):
+        return titre
+    for en, jp in (moities, moities[::-1]):
+        if anglais_sur(en) and not romaji(en) and romaji(jp) and not anglais_sur(jp):
+            return en
+    return titre
+
+
 def charger_titres(chemin, voulus):
     out = {}
     with gzip.open(chemin, "rt", encoding="utf-8") as f:
@@ -682,7 +758,7 @@ def charger_titres(chemin, voulus):
         for ligne in f:
             c = ligne.split("\t")
             if c and c[0] in voulus:
-                out[c[0]] = c[2]
+                out[c[0]] = moitie_anglaise(c[2])
     return out
 
 
@@ -730,14 +806,25 @@ def maj(complet=False, log=print):
     if not complet:
         for d in list(manquantes):
             e = essais.get(d)
-            if e and e.get("eps") == len(episodes_locaux(os.path.join(videos, d))) \
+            if e and e.get("v") == ESSAIS_VERSION and e.get("eps") == len(episodes_locaux(os.path.join(videos, d))) \
                     and time.time() - e.get("vu", 0) < 7 * 86400:
                 del manquantes[d]
+    exacts, par_tvmaze = {}, {}
     if manquantes:
         log("nouvelle(s) serie(s) : %s" % ", ".join(sorted(manquantes)))
         chemin_noms = telecharger(NOMS, log)
         if chemin_noms:
-            lots = candidats_series(chemin_noms, manquantes, notes)
+            lots = candidats_series(chemin_noms, manquantes, notes, exacts)
+        # TVmaze, interroge sur le nom du dossier: sa fiche rejoint les candidates
+        for d, nom in manquantes.items():
+            tc, titre = fiche_tvmaze(nom)
+            if not tc:
+                continue
+            par_tvmaze[d] = tc
+            lot = lots.setdefault(d, [])
+            if tc not in {f[0] for f in lot}:
+                n, v = notes.get(tc, (None, 0))
+                lot.append((tc, titre, n if n is not None else -1.0, v))
 
     if not series and not lots:
         log("aucune serie identifiee — lance une fois "
@@ -786,13 +873,13 @@ def maj(complet=False, log=print):
                 pass
 
     if lots:
-        if trancher(manquantes, lots, series, plan, notes, videos, log):
+        if trancher(manquantes, lots, series, plan, notes, videos, log, exacts, par_tvmaze):
             ecrire_json(fichier_series, series)
         for d in manquantes:
             if d in series:
                 essais.pop(d, None)
             else:
-                essais[d] = {"eps": len(episodes_locaux(os.path.join(videos, d))), "vu": time.time()}
+                essais[d] = {"eps": len(episodes_locaux(os.path.join(videos, d))), "vu": time.time(), "v": ESSAIS_VERSION}
         ecrire_json(fichier_essais, essais)
         # le plan a servi a departager: on n'en garde que les series retenues
         gardes = {f["tconst"] for f in series.values()}
