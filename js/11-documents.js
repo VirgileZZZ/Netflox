@@ -87,6 +87,9 @@ async function openDoc(rel){
   buildFormatSwitch(anime, doc);
 
   const src = await srcOf(doc);
+  // un autre document ouvert (ou le lecteur ferme) pendant l'attente: celui-ci
+  // ne pose rien, et ne laisse pas son URL vivante
+  if (readerDoc !== doc){ if (src && src.revoke) src.revoke(); return; }
   if (!src) { $('#rBody').innerHTML = '<div class="rload">Fichier illisible.</div>'; return; }
   readerSrc = src;
 
@@ -105,8 +108,21 @@ async function openDoc(rel){
     applyReaderSize();
     buildToc();
     restoreReadPos(doc);
-  } else {
+  } else if (doc.ext === 'pdf'){
     $('#rBody').innerHTML = '<iframe class="rframe" src="' + esc(src.url) + '#view=FitH" title="Document"></iframe>';
+  } else {
+    /* EPUB, CBZ, CBR: aucun navigateur ne les affiche, et une iframe restait
+       blanche sans un mot. On le dit, et on propose le fichier. */
+    $('#rBody').innerHTML = '<div class="rload rformat">' +
+      '<b>Ce format ne s\'affiche pas dans le navigateur</b>' +
+      '<p>Les .' + esc(doc.ext) + ' s\'ouvrent avec une liseuse : Calibre, SumatraPDF, ou celle de ton téléphone.' +
+      (doc.ext === 'epub' ? '' : ' Un .' + esc(doc.ext) + ' est une archive d\'images : décompressée dans un dossier de la série, elle se lit ici comme un scan.') +
+      '</p><button class="btn btn-ghost" id="rTelecharger">Ouvrir le fichier</button></div>';
+    $('#rTelecharger').addEventListener('click', () => {
+      const a = document.createElement('a');
+      a.href = src.url; a.download = doc.name || ''; a.target = '_blank';
+      document.body.appendChild(a); a.click(); a.remove();
+    });
   }
 }
 function buildFormatSwitch(anime, doc){
@@ -191,8 +207,11 @@ $('#rSize').addEventListener('click', () => {
 $('#rOpen').addEventListener('click', () => {
   if (readerSrc) window.open(readerSrc.url, '_blank');
 });
+rendreFocusApresClic(R);
 addEventListener('keydown', (ev) => {
   if (R.hidden || ev.ctrlKey || ev.metaKey || ev.altKey || ev.target.matches('input,textarea,select')) return;
+  // Espace sur un bouton atteint au clavier: c'est lui qui agit, pas le defilement
+  if (ev.key === ' ' && ev.target.closest('button')) return;
 
   if (ev.key === 'Escape'){ closeReader(); return; }
   const body = $('#rBody');

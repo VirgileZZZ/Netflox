@@ -17,7 +17,9 @@ import io
 import http.cookies
 import http.server
 import json
+import queue
 import secrets
+import ssl
 import mimetypes
 import os
 import re
@@ -51,6 +53,22 @@ MEDIA_EXT = VIDEO_EXT | IMAGE_EXT | DOC_EXT
 DOSSIERS_COTE = {"sous-titres", "sous titres", "subs", "subtitles", "audio", "pistes"}
 SUB_EXT = {"vtt"}
 AUD_EXT = {"m4a", "mp3", "aac", "opus", "ogg", "wav"}
+
+
+# Le code de la page, dossier par dossier, et ce qu'on y sert: rien d'autre
+# qu'un script, une icone ou une feuille de style ne sort de ces dossiers.
+CODE_PAGE = {"js": {"js"}, "assets": {"js", "css", "wasm", "map"},
+             "icones": {"svg", "png", "ico", "webp"}}
+
+
+def _sous_racine(chemin):
+    """Le fichier qu'on s'apprete a servir est-il bien sous le dossier du
+    projet ? Les liens symboliques et les jonctions sont suivis jusqu'au bout."""
+    try:
+        reel = os.path.realpath(chemin)
+        return os.path.commonpath([reel, os.path.realpath(RACINE)]) == os.path.realpath(RACINE)
+    except (OSError, ValueError):
+        return False
 
 
 def est_cote(rel, ext):
@@ -274,7 +292,18 @@ def rafraichir_fiches():
         tmp = cible + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, cible)
+        # l'index peut etre en cours d'envoi a un invite: Windows refuse alors
+        # de le remplacer. On reessaie un peu; sinon la prochaine demande le fera.
+        for essai in range(5):
+            try:
+                os.replace(tmp, cible)
+                return
+            except PermissionError:
+                time.sleep(0.3)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def construire_index():
@@ -596,6 +625,63 @@ def reperer(d):
     return True, ""
 
 
+def _chemin_sous_serie(dossier, court, exts):
+    """Un chemin sous la serie (« edits/x.mov », « saison1/x_5.mp4 ») qui
+    designe bien un fichier existant de ce genre, ou None."""
+    morceaux = court.split("/") if isinstance(court, str) else []
+    if not morceaux or any(m in ("", ".", "..") or ":" in m or "\\" in m for m in morceaux):
+        return None
+    ext = morceaux[-1].rsplit(".", 1)[-1].lower() if "." in morceaux[-1] else ""
+    if ext not in exts or not os.path.isfile(os.path.join(dossier, *morceaux)):
+        return None
+    return court
+
+
+def annoter_edits(d):
+    """Jusqu'ou chaque edit montre l'histoire, pose par l'hote depuis la page
+    (meme depuis son lien de partage), dans le bibliotheque.json de la serie:
+    « spoil_edits »: {"edits/x.mov": "saison1/x_5.mp4" | "aucun" | "suite"}.
+    d = {"serie": "...", "edits": {"edits/x.mov": valeur, ou null pour retirer}}.
+    C'est ce qu'ecrivait annoter-edits.html, qui exigeait d'etre devant le PC."""
+    serie, edits = d.get("serie"), d.get("edits")
+    if not isinstance(serie, str) or not serie or serie in (".", "..") or any(c in serie for c in "/\\:"):
+        return False, "serie"
+    base = _base_media()
+    dossier = os.path.join(base, serie) if base else None
+    if not dossier or not os.path.isdir(dossier):
+        return False, "serie inconnue"
+    if not isinstance(edits, dict) or not 1 <= len(edits) <= 2000:
+        return False, "edits"
+    propres = {}
+    for court, v in edits.items():
+        if not _chemin_sous_serie(dossier, court, VIDEO_EXT):
+            return False, "edit inconnu"
+        if v is None or v == "":
+            propres[court] = None
+        elif v in ("aucun", "suite") or _chemin_sous_serie(dossier, v, VIDEO_EXT):
+            propres[court] = v
+        else:
+            return False, "episode inconnu"
+    with _verrou_notes:
+        fichier = os.path.join(dossier, ACCOMPAGNEMENT)
+        try:
+            data = _lire_pour_ecrire(fichier, {"version": 1, "serie": serie})
+        except FichierAbime:
+            return False, "fiche de la serie illisible: rien n'est ecrit"
+        t = data.get("spoil_edits") if isinstance(data.get("spoil_edits"), dict) else {}
+        for court, v in propres.items():
+            if v is None:
+                t.pop(court, None)
+            else:
+                t[court] = v
+        if t:
+            data["spoil_edits"] = t
+        else:
+            data.pop("spoil_edits", None)
+        _ecrire(fichier, data)
+    return True, ""
+
+
 # ----------------------------------------------------------- les comptes ---
 """Un compte leger pour les invites: un pseudo et un mot de passe, rien d'autre.
 
@@ -632,6 +718,13 @@ def _empreinte(jeton):
     return hashlib.sha256(jeton.encode("utf-8")).hexdigest()
 
 
+# Une session sert tant qu'elle sert: chaque passage (au plus une fois par
+# jour) repousse son terme. Restee 120 jours sans servir, elle ne vaut plus
+# rien — un cookie oublie sur un appareil prete ou vole finit par mourir.
+SESSION_DUREE = 120 * 86400
+MDP_MIN = 8                                     # pour les nouveaux mots de passe: les anciens restent valables
+
+
 def _ouvrir_session(compte):
     """Un jeton neuf; on garde les 20 dernieres sessions (un compte, plusieurs appareils)."""
     jeton = secrets.token_urlsafe(32)
@@ -640,6 +733,15 @@ def _ouvrir_session(compte):
     for vieux in sorted(s, key=s.get)[:-20]:
         del s[vieux]
     return jeton
+
+
+def _purger(table, fenetre):
+    """Les adresses venues une fois ne restent pas en memoire indefiniment."""
+    if len(table) < 200:
+        return
+    maintenant = time.time()
+    for ip in [ip for ip, l in table.items() if not l or maintenant - max(l) > fenetre]:
+        table.pop(ip, None)
 
 
 def _qui(handler):
@@ -656,18 +758,33 @@ _inscriptions = {}                              # adresse -> heures des comptes 
 INSCRIPTIONS_MAX, INSCRIPTIONS_FENETRE = 5, 3600
 
 
-def _trop_d_inscriptions(handler):
+def _trop(table, handler, maximum, fenetre):
     maintenant = time.time()
-    l = [t for t in _inscriptions.get(_qui(handler), []) if maintenant - t < INSCRIPTIONS_FENETRE]
-    _inscriptions[_qui(handler)] = l
-    return len(l) >= INSCRIPTIONS_MAX
+    _purger(table, fenetre)
+    l = [t for t in table.get(_qui(handler), []) if maintenant - t < fenetre]
+    table[_qui(handler)] = l
+    return len(l) >= maximum
+
+
+def _trop_d_inscriptions(handler):
+    return _trop(_inscriptions, handler, INSCRIPTIONS_MAX, INSCRIPTIONS_FENETRE)
 
 
 def _trop_d_echecs(handler):
-    maintenant = time.time()
-    l = [t for t in _echecs.get(_qui(handler), []) if maintenant - t < ECHECS_FENETRE]
-    _echecs[_qui(handler)] = l
-    return len(l) >= ECHECS_MAX
+    return _trop(_echecs, handler, ECHECS_MAX, ECHECS_FENETRE)
+
+
+# Les votes: un invite qui note toute une saison d'affilee reste loin du
+# plafond; un script qui inonde les fiches de faux votes s'y heurte.
+_votes_recents = {}
+VOTES_MAX, VOTES_FENETRE = 240, 600
+
+
+def _trop_de_votes(handler):
+    if _trop(_votes_recents, handler, VOTES_MAX, VOTES_FENETRE):
+        return True
+    _votes_recents.setdefault(_qui(handler), []).append(time.time())
+    return False
 
 
 def compte_inscrire(pseudo, mdp, donnees, handler=None):
@@ -675,17 +792,22 @@ def compte_inscrire(pseudo, mdp, donnees, handler=None):
         return None, "Trop de comptes créés d'ici : réessaie plus tard"
     if not isinstance(pseudo, str) or not PSEUDO.match(pseudo.strip()):
         return None, "Pseudo : 3 à 24 lettres, chiffres, espaces, . _ -"
-    if not isinstance(mdp, str) or not 4 <= len(mdp) <= 200:
-        return None, "Mot de passe : 4 caractères au moins"
+    if not isinstance(mdp, str) or not MDP_MIN <= len(mdp) <= 200:
+        return None, "Mot de passe : %d caractères au moins" % MDP_MIN
     fid = _id_compte(pseudo)
     fichier = os.path.join(_dossier_comptes(), fid + ".json")
+    if os.path.exists(fichier):
+        return None, "Ce pseudo est déjà pris"
+    # 200 000 tours de PBKDF2 avant le verrou: sous lui, une rafale de
+    # connexions bloquait les sauvegardes de tous les comptes
+    sel = secrets.token_hex(16)
+    empreinte = _hacher(mdp, sel)
     with _verrou_comptes:
         os.makedirs(_dossier_comptes(), exist_ok=True)
         if os.path.exists(fichier):
             return None, "Ce pseudo est déjà pris"
-        sel = secrets.token_hex(16)
         maintenant = int(time.time())
-        compte = {"pseudo": pseudo.strip(), "sel": sel, "hash": _hacher(mdp, sel),
+        compte = {"pseudo": pseudo.strip(), "sel": sel, "hash": empreinte,
                   "cree": maintenant, "maj": maintenant,
                   "donnees": donnees if isinstance(donnees, dict) else {}, "sessions": {}}
         jeton = _ouvrir_session(compte)
@@ -698,13 +820,19 @@ def compte_inscrire(pseudo, mdp, donnees, handler=None):
 def compte_connecter(handler, pseudo, mdp):
     if _trop_d_echecs(handler):
         return None, "Trop d'essais : réessaie dans quelques minutes"
-    if not isinstance(pseudo, str) or not isinstance(mdp, str) or not PSEUDO.match(pseudo.strip()):
+    if not isinstance(pseudo, str) or not isinstance(mdp, str) or not PSEUDO.match(pseudo.strip()) or len(mdp) > 200:
         return None, "Pseudo ou mot de passe incorrect"
     fid = _id_compte(pseudo)
     fichier = os.path.join(_dossier_comptes(), fid + ".json")
+    lu = _lire_ou(fichier, None)                # le calcul se fait hors du verrou
+    bon = bool(lu) and hmac.compare_digest(lu.get("hash", ""), _hacher(mdp, lu.get("sel", "00")))
+    if not bon:
+        _echecs.setdefault(_qui(handler), []).append(time.time())
+        return None, "Pseudo ou mot de passe incorrect"
     with _verrou_comptes:
         compte = _lire_ou(fichier, None)
-        if not compte or not hmac.compare_digest(compte.get("hash", ""), _hacher(mdp, compte.get("sel", "00"))):
+        # le mot de passe a pu changer entre-temps (panneau des comptes)
+        if not compte or compte.get("hash") != lu.get("hash"):
             _echecs.setdefault(_qui(handler), []).append(time.time())
             return None, "Pseudo ou mot de passe incorrect"
         jeton = _ouvrir_session(compte)
@@ -766,12 +894,44 @@ def _session(handler):
         return None, None, None
     fichier = os.path.join(_dossier_comptes(), fid + ".json")
     compte = _lire_ou(fichier, None)
-    if not compte or _empreinte(jeton) not in (compte.get("sessions") or {}):
+    emp = _empreinte(jeton)
+    sessions = (compte or {}).get("sessions") or {}
+    if not compte or emp not in sessions:
         return None, None, None
+    vu = sessions.get(emp) if isinstance(sessions.get(emp), (int, float)) else 0
+    maintenant = int(time.time())
+    if maintenant - vu > SESSION_DUREE:
+        return None, None, None
+    if maintenant - vu > 86400:                # elle sert encore: son terme recule
+        try:
+            with _verrou_comptes:
+                frais = _lire_ou(fichier, None)
+                if frais and emp in (frais.get("sessions") or {}):
+                    frais["sessions"][emp] = maintenant
+                    _ecrire(fichier, frais)
+                    compte = frais
+        except OSError:
+            pass
     return compte, fichier, jeton
 
 
 INVITE = re.compile(r"[A-Za-z0-9_-]{8,64}$")
+
+
+def _invite_d_un_autre(iid, sauf_fid):
+    """Cet identifiant de vote est-il celui d'un autre compte ?"""
+    dossier = _dossier_comptes()
+    try:
+        noms = os.listdir(dossier)
+    except OSError:
+        return False
+    for nom in noms:
+        if not nom.endswith(".json") or not FID.match(nom[:-5]) or nom[:-5] == sauf_fid:
+            continue
+        c = _lire_ou(os.path.join(dossier, nom), None) or {}
+        if (c.get("donnees") or {}).get("inviteId") == iid:
+            return True
+    return False
 
 
 def _deplacer_votes(ancien, vers_hote=False, nouveau=None):
@@ -937,8 +1097,8 @@ def admin(action, d):
 
         if action == "mdp":
             mdp = d.get("mdp")
-            if not isinstance(mdp, str) or not 4 <= len(mdp) <= 200:
-                return {"ok": False, "erreur": "Mot de passe : 4 caractères au moins"}
+            if not isinstance(mdp, str) or not MDP_MIN <= len(mdp) <= 200:
+                return {"ok": False, "erreur": "Mot de passe : %d caractères au moins" % MDP_MIN}
             c["sel"] = secrets.token_hex(16)
             c["hash"] = _hacher(mdp, c["sel"])
             c["sessions"] = {}                     # un nouveau mot de passe deconnecte partout
@@ -997,6 +1157,7 @@ def noter_nouveaux_episodes():
     reprend les fiches a la prochaine demande de l'index."""
     try:
         import notes_imdb
+        notes_imdb.VERROU_FICHES = _verrou_notes   # l'hote peut noter pendant ce temps
         notes_imdb.maj(log=lambda m: None)
     except Exception:
         pass
@@ -1009,6 +1170,8 @@ def reindexer_en_continu():
     a un invite — Windows refuse alors de le remplacer: on reessaie."""
     while True:
         time.sleep(REINDEX_DELAI)
+        # un echec se dit dans la console: avant, l'index pouvait cesser de
+        # suivre le disque pendant tout le partage sans un mot
         for essai in range(5):
             try:
                 avant = set(_videos_indexees)
@@ -1020,22 +1183,28 @@ def reindexer_en_continu():
                     noter_nouveaux_episodes()
                 break
             except PermissionError:
+                if essai == 4:
+                    print("\r\033[K      " + couleur("↳ index pas mis à jour (fichier occupé) : nouvel essai dans 3 min", "90"))
                 time.sleep(2)
-            except Exception:
+            except Exception as e:
+                print("\r\033[K      " + couleur("↳ index pas mis à jour : %s" % e, "90"))
                 break
 
 
 # ------------------------------------------------ sauvegarde au lancement --
 SAUVEGARDES = "sauvegardes-auto"
-SAUVEGARDES_GARDEES = 15
+SAUVEGARDES_GARDEES = 60          # quelques Mo en tout: autant remonter loin
 
 
 def sauvegarder_au_lancement():
     """A chaque lancement, une copie des fiches de series, des notes des
-    invites et des comptes, dans sauvegardes-auto/<date>/. On garde les 15
-    dernieres. Quelques centaines de Ko a chaque fois: les videos n'y vont pas."""
+    invites et des comptes (supprimes compris), dans sauvegardes-auto/<date>/.
+    On garde les 60 dernieres. Quelques centaines de Ko a chaque fois: les
+    videos n'y vont pas. Les copies « .avant-app.json » (reliquat d'une
+    migration) n'y vont plus: elles grossissaient chaque sauvegarde pour rien."""
     racine = os.path.join(RACINE, SAUVEGARDES)
-    dest = os.path.join(racine, time.strftime("%Y-%m-%d_%H-%M-%S"))
+    # deux lancements dans la meme seconde ne se marchent plus dessus
+    dest = os.path.join(racine, time.strftime("%Y-%m-%d_%H-%M-%S") + "-%03d" % (int(time.time() * 1000) % 1000))
     base = _base_media()
     n = 0
     try:
@@ -1048,11 +1217,15 @@ def sauvegarder_au_lancement():
                         shutil.copy2(src, os.path.join(dest, "videos", serie, nom))
                         n += 1
         comptes = _dossier_comptes()
-        if os.path.isdir(comptes):
-            for nom in os.listdir(comptes):
-                if nom.endswith(".json"):
-                    os.makedirs(os.path.join(dest, "comptes"), exist_ok=True)
-                    shutil.copy2(os.path.join(comptes, nom), os.path.join(dest, "comptes", nom))
+        for sous in ("", "supprimes"):
+            dossier = os.path.join(comptes, sous) if sous else comptes
+            if not os.path.isdir(dossier):
+                continue
+            for nom in os.listdir(dossier):
+                if nom.endswith(".json") and not nom.endswith(".avant-app.json"):
+                    cible = os.path.join(dest, "comptes", sous) if sous else os.path.join(dest, "comptes")
+                    os.makedirs(cible, exist_ok=True)
+                    shutil.copy2(os.path.join(dossier, nom), os.path.join(cible, nom))
                     n += 1
         anciennes = sorted(d for d in os.listdir(racine) if os.path.isdir(os.path.join(racine, d)))
         for vieille in anciennes[:-SAUVEGARDES_GARDEES]:
@@ -1159,27 +1332,47 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "max-age=%d" % garder if garder else "no-cache")
         super().end_headers()
 
+    def version_string(self):
+        return "Netflox"                        # la version exacte de Python ne regarde personne
+
     def autorise(self):
         """Un lien public ne donne acces qu'a la page et aux media: le code
         source et les fichiers de travail restent a la maison. Sous videos/,
         seulement ce qu'on regarde ou lit — videos, images, documents,
         sous-titres, pistes audio. Les bibliotheque.json bruts (progression et
         favoris de l'hote), notes-invites.json et les fichiers de travail ne
-        partent plus: la page recoit deja ce qu'elle doit en savoir par l'index."""
+        partent plus: la page recoit deja ce qu'elle doit en savoir par l'index.
+
+        Chaque morceau du chemin est verifie, pas seulement le premier: avant,
+        /js/%2e%2e/%2e%2e/comptes/x.json passait le filtre (il commencait par
+        js/) puis remontait a la racine — et servait les comptes, les fiches,
+        tout ce qui vit dans le dossier. Un « .. », un morceau vide, une barre
+        a l'envers ou un « : » ne passent plus, et le fichier qu'on va servir
+        doit vraiment se trouver sous le dossier du projet."""
         chemin = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         if chemin in ("", "/"):
             return True
-        rel = chemin.lstrip("/")
-        if rel in ("index.html", MANIFESTE, "favicon.ico", "manifest.webmanifest", "sw.js"):
-            return True
-        if rel == "comptes.html":                   # la gestion des comptes: l'hote seul
-            return est_machine_hote(self)
-        premier = rel.split("/", 1)[0].lower()
+        if not chemin.startswith("/"):
+            return False
+        rel = chemin[1:]
+        morceaux = rel.split("/")
+        if ("\\" in rel or "\x00" in rel or
+                any(m in ("", ".", "..") or ":" in m or m.endswith((".", " ")) for m in morceaux)):
+            return False
+        if not _sous_racine(self.translate_path(self.path)):
+            return False
+        ext = morceaux[-1].rsplit(".", 1)[-1].lower() if "." in morceaux[-1] else ""
+        if len(morceaux) == 1:
+            if rel in ("index.html", MANIFESTE, "favicon.ico", "manifest.webmanifest", "sw.js"):
+                return True
+            if rel == "comptes.html":               # la gestion des comptes: l'hote seul
+                return est_machine_hote(self)
+            return False
+        premier = morceaux[0].lower()
         # js/ porte le code de la page: sans lui l'invite recoit une coquille vide
-        if premier in ("assets", "js", "icones"):
-            return True
+        if premier in CODE_PAGE:
+            return ext in CODE_PAGE[premier]
         if premier in DOSSIERS_MEDIA:
-            ext = rel.rsplit(".", 1)[-1].lower() if "." in rel.rsplit("/", 1)[-1] else ""
             return ext in MEDIA_EXT or ext in SUB_EXT or ext in AUD_EXT
         return False
 
@@ -1202,6 +1395,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(corps)
 
     def do_GET(self):
+        # le partage verifie lui-meme, de l'exterieur, que son lien mene bien ici
+        if self._chemin() == "/__sonde":
+            corps = SONDE.encode("ascii")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(corps)))
+            self.end_headers()
+            self.wfile.write(corps)
+            return
         # qui regarde: l'hote note dans sa fiche, un invite dans celle des invites;
         # et, s'il est connecte, son compte avec ce qu'il y a range
         if self._chemin() == "/__moi":
@@ -1217,7 +1420,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         chemin = self._chemin()
-        if chemin not in ("/__noter", "/__generique") and not chemin.startswith("/__compte/") and not chemin.startswith("/__admin/"):
+        if chemin not in ("/__noter", "/__generique", "/__spoil") and not chemin.startswith("/__compte/") and not chemin.startswith("/__admin/"):
             self.close_connection = True          # le corps n'est pas lu: la connexion ne sert plus
             self.send_error(404)
             return
@@ -1227,6 +1430,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.close_connection = True
             return self._json({"ok": False, "erreur": "origine refusee"}, 403)
         limite = (4 * 1024 * 1024 if chemin in ("/__compte/sauver", "/__compte/inscription")
+                  else 256 * 1024 if chemin == "/__spoil"
                   else 128 * 1024 if chemin == "/__generique" else 4096)   # une saison entiere de reperes
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -1249,7 +1453,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             try:
                 return self._json(admin(chemin[len("/__admin/"):], d))
             except Exception as e:
-                return self._json({"ok": False, "erreur": "erreur: %s" % e}, 500)
+                # le detail reste dans la console de l'hote, pas dans la reponse
+                print("\r\033[K      " + couleur("↳ gestion des comptes : %s" % e.__class__.__name__, "90"))
+                return self._json({"ok": False, "erreur": "le partage n'a pas pu le faire"}, 500)
         if chemin == "/__generique":
             # les reperes de generique sont ceux de l'hote: sa machine, ou son compte
             if not est_hote(self):
@@ -1259,7 +1465,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except OSError:
                 ok, raison = False, "ecriture impossible"
             return self._json({"ok": ok, "erreur": raison}, 200 if ok else 400)
+        if chemin == "/__spoil":
+            # ce que montre chaque edit: l'hote seul le dit, pour tout le monde
+            if not est_hote(self):
+                return self._json({"ok": False, "erreur": "reserve a l'hote"}, 403)
+            try:
+                ok, raison = annoter_edits(d)
+            except OSError:
+                ok, raison = False, "ecriture impossible"
+            return self._json({"ok": ok, "erreur": raison}, 200 if ok else 400)
         hote = est_hote(self)
+        if not hote and _trop_de_votes(self):
+            return self._json({"ok": False, "erreur": "trop de votes d'un coup : patiente un peu"}, 429)
         try:
             ok, raison = noter(d, hote)
         except OSError:
@@ -1310,6 +1527,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return self._json({"ok": False, "erreur": "votes"}, 400)
                 if ancien == iid:
                     return self._json({"ok": True, "deplaces": 0})
+                # l'identifiant d'un autre compte n'est pas a prendre: ses votes restent les siens
+                if _invite_d_un_autre(ancien, os.path.basename(fichier)[:-5]):
+                    return self._json({"ok": True, "deplaces": 0})
                 n = _deplacer_votes(ancien, vers_hote=bool(compte.get("hote")), nouveau=iid)
                 return self._json({"ok": True, "deplaces": n})
             if action == "sauver":
@@ -1338,6 +1558,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self._garder = None
         rel = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path).lstrip("/")
         if rel == MANIFESTE:
+            # L'index a pu disparaitre sous nos pieds: une autre fenetre de
+            # partage qui s'arrete l'efface (les versions d'avant le faisaient).
+            # Sans lui, la page de l'invite retombait sur l'accueil « choisis
+            # ton dossier » jusqu'au prochain index, trois minutes plus tard.
+            # On le refait sur-le-champ.
+            if not os.path.isfile(os.path.join(RACINE, MANIFESTE)):
+                try:
+                    with _verrou_index:
+                        if not os.path.isfile(os.path.join(RACINE, MANIFESTE)):
+                            construire_index()
+                except Exception:
+                    pass
             rafraichir_fiches()
             # l'index pese plusieurs Mo de texte: compresse, il en fait dix fois moins
             if "gzip" in (self.headers.get("Accept-Encoding") or "") and not self.headers.get("Range"):
@@ -1448,8 +1680,30 @@ class _Tranche:
 
 
 class Serveur(socketserver.ThreadingTCPServer):
+    """Un fil par connexion, mais pas sans fin: au-dela de CONNEXIONS_MAX,
+    la suivante attend qu'une se libere (une connexion muette tombe au bout
+    de 30 s). Une rafale ne fait plus monter des milliers de fils."""
     daemon_threads = True
     allow_reuse_address = True
+    CONNEXIONS_MAX = 128
+
+    def __init__(self, *a, **k):
+        self._places = threading.BoundedSemaphore(self.CONNEXIONS_MAX)
+        super().__init__(*a, **k)
+
+    def process_request(self, request, client_address):
+        self._places.acquire()
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._places.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._places.release()
 
     def handle_error(self, request, client_address):
         """Un lecteur video coupe la connexion des qu'on se deplace dans un
@@ -1538,26 +1792,350 @@ def trouver_cloudflared():
 LIEN = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com")
 
 
-def ouvrir_tunnel(exe, port, sur_lien):
-    """Lance le tunnel et rappelle sur_lien() des que l'adresse apparait."""
-    proc = subprocess.Popen(
-        [exe, "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:%d" % port],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+# Ce que le serveur repond sur /__sonde: tire au hasard a chaque lancement,
+# il prouve que l'adresse publique mene a CE partage, pas a une page d'erreur.
+SONDE = secrets.token_hex(12)
+
+# Ce que cloudflared dit quand Cloudflare refuse un nouveau lien: trop de
+# demandes d'un coup (souvent apres plusieurs relances rapprochees).
+CF_TROP = re.compile(r"429|Too Many Requests|failed to parse quick Tunnel ID|rate.?limit", re.I)
+CF_ENREGISTRE = "Registered tunnel connection"
+DOH = ("https://cloudflare-dns.com/dns-query", "https://dns.google/resolve")
+
+_JOB = None
+
+
+def _lier_a_la_fenetre(proc):
+    """Sous Windows, cloudflared meurt avec cette fenetre. Avant, la fermer par
+    la croix laissait le tunnel tourner, orphelin, vers un port ou plus rien
+    n'ecoutait: les invites tombaient sur une erreur Cloudflare."""
+    global _JOB
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        if _JOB is None:
+            class Base(ctypes.Structure):
+                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                            ("SchedulingClass", wintypes.DWORD)]
+
+            class Etendu(ctypes.Structure):
+                _fields_ = [("Base", Base), ("Io", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                            ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                            ("PeakJobMemoryUsed", ctypes.c_size_t)]
+            job = k32.CreateJobObjectW(None, None)
+            if not job:
+                return
+            info = Etendu()
+            info.Base.LimitFlags = 0x2000            # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                return
+            _JOB = job
+        k32.AssignProcessToJobObject(_JOB, int(proc._handle))
+    except Exception:
+        pass
+
+
+def ouvrir_tunnel(exe, port, evenement, protocole=None):
+    """Lance cloudflared. evenement(genre, texte) recoit, au fil de sa sortie:
+    'lien' (l'adresse donnee), 'enregistre' (relie au reseau de Cloudflare),
+    'trop' (Cloudflare refuse un nouveau lien), 'erreur', puis 'fin'."""
+    cmd = [exe, "tunnel", "--no-autoupdate"]
+    if protocole:
+        cmd += ["--protocol", protocole]
+    cmd += ["--url", "http://127.0.0.1:%d" % port]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _lier_a_la_fenetre(proc)
 
     def lire():
-        vu = False
         for ligne in proc.stdout:
-            texte = ligne.decode("utf-8", "replace")
+            texte = ligne.decode("utf-8", "replace").strip()
             m = LIEN.search(texte)
-            if m and not vu:
-                vu = True
-                sur_lien(m.group(0))
-            elif "ERR" in texte and not vu:
-                sys.stdout.write("\r\033[K      " + couleur("↳ " + texte.strip()[-120:], "90") + "\n")
+            if m:
+                evenement("lien", m.group(0))
+            elif CF_ENREGISTRE in texte:
+                evenement("enregistre", texte)
+            elif CF_TROP.search(texte):
+                evenement("trop", texte)
+            elif " ERR " in texte:
+                evenement("erreur", texte)
+        evenement("fin", "")
 
     threading.Thread(target=lire, daemon=True).start()
     return proc
+
+
+def arreter_tunnel(proc):
+    if proc is None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(5)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _https(url, hote_sni=None, ip=None, delai=6, entetes=None):
+    """GET en HTTPS; renvoie (code, corps) ou (None, None). Avec ip, on s'y
+    connecte directement en annoncant hote_sni: le DNS de la machine n'est
+    jamais interroge. La sonde ne transporte rien de secret: si un antivirus
+    s'interpose avec son propre certificat (que Python refuse et que Windows
+    accepte), on reessaie sans verifier — le jeton dit si l'on est arrive."""
+    for verifier in (True, False):
+        ctx = ssl.create_default_context() if verifier else ssl._create_unverified_context()
+        try:
+            if ip:
+                hote = hote_sni
+                chemin = url
+                brut = socket.create_connection((ip, 443), timeout=delai)
+                with ctx.wrap_socket(brut, server_hostname=hote) as c:
+                    c.settimeout(delai)
+                    c.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: netflox-sonde\r\n"
+                               "Cache-Control: no-cache\r\nConnection: close\r\n\r\n" % (chemin, hote)).encode())
+                    rep = b""
+                    while len(rep) < 65536:
+                        b = c.recv(4096)
+                        if not b:
+                            break
+                        rep += b
+                tete, _, corps = rep.partition(b"\r\n\r\n")
+                code = int(tete.split(b" ", 2)[1]) if tete.startswith(b"HTTP/") else None
+                return code, corps
+            import urllib.request
+            req = urllib.request.Request(url, headers=dict({"User-Agent": "netflox-sonde"}, **(entetes or {})))
+            with urllib.request.urlopen(req, timeout=delai, context=ctx) as r:
+                return r.status, r.read(65536)
+        except ssl.SSLCertVerificationError:
+            continue
+        except Exception:
+            return None, None
+    return None, None
+
+
+def resolution_publique(hote):
+    """Les adresses de hote selon le DNS public (Cloudflare, puis Google),
+    interroge en HTTPS. Pas celui de la box: un « n'existe pas » demande trop
+    tot y reste en memoire, et le lien semble mort de ce PC pendant des minutes."""
+    for serveur in DOH:
+        code, corps = _https(serveur + "?name=%s&type=A" % hote, delai=5,
+                             entetes={"Accept": "application/dns-json"})
+        if code != 200:
+            continue
+        try:
+            d = json.loads(corps.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        ips = [a.get("data") for a in d.get("Answer") or [] if a.get("type") == 1]
+        if ips:
+            return ips
+        if d.get("Status") == 3:                 # « n'existe pas » tranche: inutile d'insister ailleurs
+            return []
+    return []
+
+
+def joignable(url, ips):
+    """L'adresse publique mene-t-elle a ce partage ? On le demande a une
+    adresse IP de Cloudflare, en se presentant sous le nom du lien."""
+    hote = url.split("://", 1)[1].strip("/")
+    for ip in ips[:2]:
+        code, corps = _https("/__sonde", hote_sni=hote, ip=ip)
+        if code == 200 and corps and SONDE.encode("ascii") in corps:
+            return True
+    return False
+
+
+def portes_cloudflare():
+    """Deux adresses IP de Cloudflare: celles de trycloudflare.com lui-meme,
+    qui existe toujours. N'importe laquelle sert tous les noms du domaine."""
+    ips = []
+    try:
+        for info_ in socket.getaddrinfo("trycloudflare.com", 443, socket.AF_INET, socket.SOCK_STREAM):
+            if info_[4][0] not in ips:
+                ips.append(info_[4][0])
+    except OSError:
+        pass
+    return ips or resolution_publique("trycloudflare.com")
+
+
+def vu_de_ce_pc(url):
+    """La box connait-elle deja le nom ? Interroge seulement une fois le nom
+    publie: plus tot, elle retiendrait qu'il n'existe pas."""
+    try:
+        socket.getaddrinfo(url.split("://", 1)[1].strip("/"), 443)
+        return True
+    except OSError:
+        return False
+
+
+class Tunnel:
+    """Un lien Cloudflare qui marche vraiment, ou une explication.
+
+    Avant, le lien etait affiche et copie des que cloudflared l'imprimait.
+    Or Cloudflare met parfois longtemps a publier le nom — et parfois ne le
+    publie jamais (erreur 1016: la page d'erreur de Cloudflare au lieu de la
+    bibliotheque). On envoyait donc a ses potes un lien mort, et le premier
+    essai, depuis ce PC, retenait en plus « adresse inconnue » dans la box.
+    Desormais: on attend que le nom soit publie et que la sonde revienne par
+    Cloudflare; un lien qui ne se publie pas est abandonne pour un neuf; un
+    refus de Cloudflare (trop de liens demandes) fait patienter, et le dit."""
+
+    ATTENTE_ADRESSE = 40        # s pour que cloudflared donne une adresse et se relie
+    ATTENTE_PUBLICATION = 75    # s pour que le nom existe et mene ici
+    ESSAIS = 4                  # liens neufs demandes avant de laisser tomber
+
+    def __init__(self, exe, port, sur_pret):
+        self.exe, self.port, self.sur_pret = exe, port, sur_pret
+        self.proc, self.url, self.q = None, None, None
+        self.liens = 0
+
+    def _evenement(self, genre, texte):
+        self.q.put((genre, texte))
+
+    def _un_essai(self, protocole=None):
+        """Un lien neuf. Renvoie 'ok', 'trop', 'muet' ou 'non_publie'."""
+        self.q = queue.Queue()
+        self.url = None
+        self.proc = ouvrir_tunnel(self.exe, self.port, self._evenement, protocole)
+        enregistre, debut, erreurs = False, time.time(), []
+        while time.time() - debut < self.ATTENTE_ADRESSE and not (self.url and enregistre):
+            try:
+                genre, texte = self.q.get(timeout=0.5)
+            except queue.Empty:
+                if self.proc.poll() is not None:
+                    break
+                continue
+            if genre == "lien" and not self.url:
+                self.url = texte
+                etape("Tunnel", "adresse reçue, connexion à Cloudflare…")
+            elif genre == "enregistre":
+                enregistre = True
+            elif genre == "trop":
+                arreter_tunnel(self.proc)
+                return "trop"
+            elif genre == "erreur":
+                erreurs.append(texte)
+            elif genre == "fin":
+                break
+        if not (self.url and enregistre):
+            arreter_tunnel(self.proc)
+            for e in erreurs[-2:]:
+                sys.stdout.write("\r\033[K      " + couleur("↳ " + e[-110:], GRIS) + "\n")
+            return "muet"
+
+        # D'abord, Cloudflare sait-il ou mene ce nom ? On le demande a l'une de
+        # ses portes d'entree (les adresses de trycloudflare.com) en presentant
+        # le nom: tant qu'il ne le connait pas, il repond 530 (erreur 1016).
+        # Le DNS public n'est interroge qu'ensuite: un « n'existe pas » demande
+        # trop tot y reste une minute en memoire, meme chez Cloudflare.
+        hote = self.url.split("://", 1)[1]
+        portes = portes_cloudflare()
+        debut, route_depuis = time.time(), None
+        while time.time() - debut < self.ATTENTE_PUBLICATION:
+            if self.proc.poll() is not None:
+                return "muet"
+            if route_depuis is None:
+                if portes:
+                    if joignable(self.url, portes):
+                        route_depuis = time.time()
+                else:                            # sans porte connue: par le DNS public seul
+                    ips = resolution_publique(hote)
+                    if ips and joignable(self.url, ips):
+                        return "ok"
+            if route_depuis is not None:
+                if resolution_publique(hote):
+                    return "ok"
+                if time.time() - route_depuis > 30:
+                    return "ok_lent"             # il marche; le nom finit d'arriver dans les DNS
+            etape("Tunnel", "Cloudflare publie l'adresse… %d s" % (time.time() - debut))
+            time.sleep(3)
+        arreter_tunnel(self.proc)
+        return "non_publie"
+
+    def ouvrir(self):
+        """Essaie jusqu'a obtenir un lien qui marche. Vrai si c'est le cas."""
+        refus, non_publies = 0, 0
+        for essai in range(1, self.ESSAIS + 1):
+            etape("Tunnel", "ouverture du lien public…" if essai == 1 else "nouveau lien (essai %d/%d)…" % (essai, self.ESSAIS))
+            # au deuxieme essai sans reponse, on passe par HTTP/2 (TCP): certains
+            # reseaux laissent mal passer QUIC (UDP)
+            r = self._un_essai("http2" if essai == 3 else None)
+            if r in ("ok", "ok_lent"):
+                self.liens += 1
+                self._annoncer(lent=(r == "ok_lent"))
+                return True
+            if r == "trop":
+                refus += 1
+                attente = 60 * (2 if refus == 1 else 5)
+                faite("Tunnel", couleur("Cloudflare refuse un nouveau lien pour l'instant", JAUNE), ok=False)
+                if essai < self.ESSAIS:
+                    detail("trop de liens demandés ces dernières minutes · nouvel essai dans %d min" % (attente // 60))
+                    self._patienter(attente)
+            elif r == "non_publie":
+                non_publies += 1
+                faite("Tunnel", couleur("adresse jamais publiée par Cloudflare", JAUNE), ok=False)
+                detail("ce lien n'aurait mené qu'à une erreur Cloudflare (1016)" +
+                       (" · on en demande un autre" if essai < self.ESSAIS else ""))
+                if essai < self.ESSAIS:
+                    self._patienter(10)
+            else:
+                faite("Tunnel", couleur("pas de réponse de Cloudflare", JAUNE), ok=False)
+                detail("vérifie la connexion internet de ce PC")
+                if essai < self.ESSAIS:
+                    self._patienter(10)
+        faite("Tunnel", couleur("aucun lien public utilisable", ROUGE), ok=False)
+        if non_publies:
+            detail("Cloudflare crée les liens mais ne les publie pas en ce moment :")
+            detail("ce n'est ni ta connexion ni la bibliothèque. Réessaie plus tard,")
+            detail("ou relance en mode « maison » pour les écrans de ta box.")
+        elif refus:
+            detail("Cloudflare limite les liens gratuits : réessaie dans un quart d'heure.")
+        return False
+
+    def _patienter(self, secondes):
+        fin = time.time() + secondes
+        while time.time() < fin:
+            etape("Tunnel", "nouvel essai dans %d s…" % (fin - time.time()))
+            time.sleep(1)
+
+    def _annoncer(self, lent=False):
+        faite("Tunnel", couleur("en ligne · vérifié depuis internet", VERT) +
+              (couleur(" · nouveau lien, renvoie-le à tes potes", JAUNE) if self.liens > 1 else ""))
+        encadre(self.url, ROSE)
+        copie_annoncee(self.url)
+        print()
+        info("Qui le voit", "toute personne ayant ce lien, bibliothèque entière", JAUNE)
+        info("Durée", "le lien meurt à la fermeture de cette fenêtre")
+        info("Comptes", "http://127.0.0.1:%d/comptes.html" % self.port)
+        if lent:
+            print()
+            print("      " + couleur("! Cloudflare répond déjà sur ce lien, mais son nom n'est pas encore", JAUNE))
+            print("      " + couleur("  arrivé partout : s'il ne s'ouvre pas chez un pote, qu'il réessaie", JAUNE))
+            print("      " + couleur("  dans une minute.", JAUNE))
+        elif not vu_de_ce_pc(self.url):
+            print()
+            print("      " + couleur("! Ta box ne connaît pas encore ce nom : sur ce PC, le lien peut", JAUNE))
+            print("      " + couleur("  mettre une minute à s'ouvrir. Pour tes potes, il marche déjà.", JAUNE))
+            print("      " + couleur("  Ici, utilise plutôt http://127.0.0.1:%d" % self.port, JAUNE))
+        fin_d_ecran()
+        self.sur_pret()
+
+    def vivant(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def fermer(self):
+        arreter_tunnel(self.proc)
 
 
 # ------------------------------------------------------------ affichage ----
@@ -1757,6 +2335,7 @@ def rafraichir_notes():
             etape("Notes IMDb", m[:60])
 
     etape("Notes IMDb", "vérification…")
+    notes_imdb.VERROU_FICHES = _verrou_notes
     try:
         res = notes_imdb.maj(log=log)
     except Exception as e:
@@ -1826,6 +2405,9 @@ def partage_local():
     url = "http://%s:%d" % (adresse_locale(), port)
     faite("Serveur", "prêt sur ton réseau " + couleur("(box uniquement)", GRIS))
     encadre(url, CYAN)
+    if port != 8000:
+        # le lien habituel ne marchera pas: autant le savoir avant les invites
+        print("      " + couleur("! Le port 8000 est pris par un autre logiciel : ce lien n'est pas celui d'habitude.", JAUNE))
     copie_annoncee(url)
     print()
     info("Où l'ouvrir", "téléphone, télé, PC… sur la même box")
@@ -1850,6 +2432,8 @@ def partage_internet():
         faite("Tunnel", couleur("cloudflared introuvable", ROUGE), ok=False)
         detail("pose cloudflared.exe dans outils/, ou installe-le :")
         detail("winget install --id Cloudflare.cloudflared", CYAN)
+        detail("en attendant, ce partage ne s'ouvre que sur ce PC ; pour les écrans")
+        detail("de la maison, relance et choisis le mode « maison ».")
         print()
         info("Sur ce PC", "http://127.0.0.1:%d" % port)
         info("Comptes", "http://127.0.0.1:%d/comptes.html" % port)
@@ -1857,41 +2441,48 @@ def partage_internet():
         attendre(serveur, None)
         return 0
 
-    etape("Tunnel", "ouverture du lien public…")
-    pret = threading.Event()
-    liens = [0]
-
-    def sur_lien(url):
-        liens[0] += 1
-        faite("Tunnel", couleur("en ligne", VERT) +
-              (couleur(" · nouveau lien, renvoie-le à tes potes", JAUNE) if liens[0] > 1 else ""))
-        encadre(url, ROSE)
-        copie_annoncee(url)
+    tunnel = Tunnel(exe, port, lambda: None)
+    _a_la_fermeture(lambda: _nettoyer(serveur, tunnel))
+    try:
+        ouvert = tunnel.ouvrir()
+    except KeyboardInterrupt:
         print()
-        info("Qui le voit", "toute personne ayant ce lien, bibliothèque entière", JAUNE)
-        info("Durée", "le lien meurt à la fermeture de cette fenêtre")
-        info("Comptes", "http://127.0.0.1:%d/comptes.html" % port)
+        _nettoyer(serveur, tunnel)
+        faite("Arrêt", couleur("partage arrêté", GRIS))
+        return 0
+    if not ouvert:
+        print()
+        info("Sur ce PC", "http://127.0.0.1:%d" % port)
         fin_d_ecran()
-        pret.set()
-
-    proc = ouvrir_tunnel(exe, port, sur_lien)
-    if not pret.wait(45):
-        faite("Tunnel", couleur("pas de réponse", ROUGE) + couleur(" · nouvel essai tout seul", GRIS), ok=False)
-        detail("vérifie ta connexion internet")
-        fin_d_ecran()
-    attendre(serveur, proc, lambda: ouvrir_tunnel(exe, port, sur_lien))
+        attendre(serveur, None)
+        return 0
+    attendre(serveur, tunnel)
     return 0
 
 
-def attendre(serveur, proc, relancer=None):
-    """Jusqu'a Ctrl+C. Si le tunnel tombe (coupure, mise en veille), on le
-    rouvre: le serveur, lui, n'a pas bouge, et le nouveau lien s'affiche et
-    se copie comme le premier. On abandonne apres 5 echecs d'affilee."""
+def _nettoyer(serveur, tunnel):
+    """Ce que la fermeture doit defaire, quelle qu'elle soit: Ctrl+C, la croix
+    de la fenetre, la fin de session Windows."""
+    if tunnel is not None:
+        tunnel.fermer()
+    try:
+        serveur.shutdown()
+    except Exception:
+        pass
+    _fin_de_partage()
+
+
+def attendre(serveur, tunnel):
+    """Jusqu'a Ctrl+C (ou la fermeture de la fenetre). Si le tunnel tombe
+    (coupure, mise en veille), on en rouvre un: le serveur, lui, n'a pas bouge,
+    et le nouveau lien s'affiche et se copie comme le premier. On abandonne
+    apres 5 echecs d'affilee."""
+    _a_la_fermeture(lambda: _nettoyer(serveur, tunnel))
     essais, stable_depuis = 0, time.time()
     try:
         while True:
-            if proc is not None and proc.poll() is not None:
-                if relancer is None or essais >= 5:
+            if tunnel is not None and not tunnel.vivant():
+                if essais >= 5:
                     print()
                     faite("Tunnel", couleur("fermé", ROUGE), ok=False)
                     break
@@ -1902,8 +2493,8 @@ def attendre(serveur, proc, relancer=None):
                 print()
                 faite("Tunnel", couleur("coupé · nouvel essai dans %d s (%d/5)" % (attente, essais), JAUNE), ok=False)
                 time.sleep(attente)
-                etape("Tunnel", "réouverture…")
-                proc = relancer()
+                if not tunnel.ouvrir():
+                    break
                 stable_depuis = time.time()
                 continue
             time.sleep(0.5)
@@ -1911,17 +2502,54 @@ def attendre(serveur, proc, relancer=None):
         print()
 
     etape("Arrêt", "fermeture…")
-    if proc is not None:
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-    serveur.shutdown()
-    try:                                        # un index perime vaut moins que pas d index
-        os.remove(os.path.join(RACINE, MANIFESTE))
-    except OSError:
-        pass
+    _nettoyer(serveur, tunnel)
     faite("Arrêt", couleur("partage arrêté", GRIS))
+
+
+# ------------------------------------------------------------ la fermeture --
+_deja_nettoye = threading.Event()
+_gardien = []                                   # garde la fonction de rappel en vie
+_a_faire = []                                   # ce qu'elle fait: change si le tunnel change
+
+
+def _fin_de_partage():
+    """L'index n'est plus efface a la fermeture. On le faisait (« un index
+    perime vaut moins que pas d'index »), mais une autre fenetre de partage
+    encore ouverte s'en sert: ses invites tombaient sur l'accueil « choisis
+    ton dossier », comme si la bibliotheque avait disparu. Il est refait a
+    chaque lancement de toute facon, et le serveur le refait s'il manque."""
+    if _deja_nettoye.is_set():
+        return
+    _deja_nettoye.set()
+
+
+def _a_la_fermeture(faire):
+    """La croix de la fenetre ne passe pas par Ctrl+C: Windows previent la
+    console et lui laisse quelques secondes. On les emploie a fermer le
+    tunnel et a ranger l'index."""
+    if os.name != "nt":
+        return
+    _a_faire[:] = [faire]
+    if _gardien:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        RAPPEL = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+
+        def rappel(genre):
+            if genre in (2, 5, 6):              # fermeture, fin de session, arret
+                try:
+                    _a_faire[0]()
+                except Exception:
+                    pass
+                return False
+            return False                        # Ctrl+C: le KeyboardInterrupt habituel
+        r = RAPPEL(rappel)
+        _gardien.append(r)
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(r, True)
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

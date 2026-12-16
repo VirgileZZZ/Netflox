@@ -22,8 +22,14 @@ async function checkWrite(){
   catch(e){ return false; }
 }
 /** Relit les fichiers d'accompagnement: ils font foi sur le stockage local. */
+/* Un fichier present mais illisible (JSON coupe, ecriture concurrente) n'est
+   plus traite comme absent: l'ignorer puis le reecrire effacait ce qu'il
+   etait seul a garder. Sa serie n'est plus ecrite tant qu'il n'est pas
+   repare — comme le fait le serveur de partage — et on le dit une fois. */
+const sidecarsAbimes = new Set();
 async function readSidecars(){
   if (S.mode !== 'fs') return 0;
+  sidecarsAbimes.clear();
   let found = 0;
   const stale = [];
   S.loading = true;
@@ -31,11 +37,15 @@ async function readSidecars(){
   for (const a of S.animes){
     const dir = S.seriesDirs.get(a.key);
     if (!dir) continue;
-    let data;
+    let data, fh;
+    try { fh = await dir.getFileHandle(SIDECAR); } catch(e){ continue; }   // absent
     try {
-      const fh = await dir.getFileHandle(SIDECAR);
       data = JSON.parse(await (await fh.getFile()).text());
-    } catch(e){ continue; }                    // absent ou illisible: on ignore
+    } catch(e){
+      sidecarsAbimes.add(a.key);
+      console.warn(a.key + '/' + SIDECAR + ' illisible, laissé tel quel', e);
+      continue;
+    }
     if (!data || typeof data !== 'object') continue;
     found++;
     // le fichier a voyage avec son dossier: s'il porte encore l'ancien nom,
@@ -192,9 +202,18 @@ function sidecarEmpty(d){
          !d.spoil_edits;
 
 }
+let abimeDit = false;
 async function writeSidecar(a){
   const dir = S.seriesDirs.get(a.key);
   if (!dir) return false;
+  if (sidecarsAbimes.has(a.key)){
+    if (!abimeDit){
+      abimeDit = true;
+      toast('Le fichier ' + SIDECAR + ' de « ' + a.title + ' » est abîmé : il n\'est plus réécrit. ' +
+            'Une copie saine est dans sauvegardes-auto.', 'bad');
+    }
+    return false;
+  }
   const data = sidecarData(a);
   try {
     if (sidecarEmpty(data)){

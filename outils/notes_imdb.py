@@ -28,6 +28,7 @@ et tout le reste du fichier, relu et reecrit tel quel.
     python outils/notes_imdb.py --complet    identifie les nouvelles series
                                              et remplit les titres manquants
 """
+import contextlib
 import difflib
 import gzip
 import io
@@ -133,6 +134,27 @@ def ecrire_json(chemin, donnees):
     with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(donnees, ensure_ascii=False, indent=2))
     os.replace(tmp, chemin)
+
+
+# Le partage (partager.py) ecrit aussi dans les bibliotheque.json pendant
+# qu'il tourne — une note, un generique, un edit annote. Il passe ici son
+# verrou, pris le temps de relire la fiche et de la reecrire.
+VERROU_FICHES = None
+
+
+def ecrire_cles(chemin, cles, base):
+    """Pose ces cles dans la fiche relue a l'instant, sous le verrou du partage:
+    ce que l'hote y a ecrit pendant le calcul reste. Une fiche devenue
+    illisible entre-temps n'est pas remplacee."""
+    with (VERROU_FICHES or contextlib.nullcontext()):
+        frais = lire_json(chemin, None)
+        if frais is None and os.path.exists(chemin):
+            return False
+        if not isinstance(frais, dict):
+            frais = dict(base)
+        frais.update(cles)
+        ecrire_json(chemin, frais)
+    return True
 
 
 def _par_curl(url, depuis, tmp):
@@ -482,10 +504,10 @@ def appliquer(videos, series, plan, notes, titres, log, bavard=False):
 
         if stock == avant_n and noms == avant_t:
             continue
-        sc["notes_episodes_imdb"] = {k: stock[k] for k in sorted(stock)}
+        cles = {"notes_episodes_imdb": {k: stock[k] for k in sorted(stock)}}
         if noms:
-            sc["titres_episodes"] = {k: noms[k] for k in sorted(noms)}
-        ecrire_json(sc_chemin, sc)
+            cles["titres_episodes"] = {k: noms[k] for k in sorted(noms)}
+        ecrire_cles(sc_chemin, cles, sc)
     return a, r, t, sans
 
 
@@ -639,8 +661,7 @@ def titres_anglais(videos, series, log):
                 noms[rel] = anglais
                 changes += 1
         if changes:
-            sc["titres_episodes"] = {k: noms[k] for k in sorted(noms)}
-            ecrire_json(sc_chemin, sc)
+            ecrire_cles(sc_chemin, {"titres_episodes": {k: noms[k] for k in sorted(noms)}}, sc)
             log("titres anglais : %s (%d)" % (dossier, changes))
             total += changes
         # dit une fois, pas a chaque lancement

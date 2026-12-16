@@ -169,7 +169,7 @@ function posterHTML(a){
   /* Toute vignette mene a la fiche, meme celle d'une serie sans episode: c'est
      la que se choisit ce qu'on ouvre — le fil des edits ou les scans. Sauter
      droit aux chapitres cachait les edits de Dragon Ball Z. */
-  return '<div class="tile poster" tabindex="0" data-anime="' + esc(a.key) + '">' +
+  return '<div class="tile poster" tabindex="0" role="link" data-anime="' + esc(a.key) + '">' +
     '<div class="th">' +
       '<div class="ph">' + esc(initials) + '</div>' +
       artTag(a) +
@@ -287,14 +287,28 @@ function noteMarkHTML(a){
 }
 /* Une note posee change aussi la moyenne affichee plus haut: on redessine
    toutes les etoiles de la page, en place, pour ne pas perdre le defilement. */
-function majNotes(){
+/* Sans argument, toutes les etoiles de la page. Avec la cible qui vient de
+   changer, seulement elle et sa serie (la note d'une serie que personne n'a
+   notee est la moyenne de ses episodes): une saison de 90 episodes ne se
+   repeint plus entiere pour une etoile, et le survol des autres tient. */
+function majNotes(cible){
+  let serie = null, cibles = null;
+  if (cible){
+    const ep = String(cible).startsWith('e:'), id = String(cible).slice(2);
+    const e = ep ? findEp(id) : null;
+    serie = ep ? (e ? e.anime : null) : id;
+    cibles = new Set([cible]);
+    if (serie) cibles.add('s:' + serie);
+  }
   // les blocs d'abord: ils contiennent leurs propres etoiles, qu'on ne veut
   // pas repeindre une fois detachees de la page
   $$('[data-notebox]').forEach(box => {
+    if (serie && box.dataset.notebox !== serie) return;
     const a = S.byKey.get(box.dataset.notebox);
     if (a) box.outerHTML = noteBoxHTML(a);
   });
   $$('[data-rate]').forEach(box => {
+    if (cibles && !cibles.has(box.dataset.rate)) return;
     if (box.isConnected) box.outerHTML = rateHTML(box.dataset.rate);
   });
 }
@@ -308,16 +322,8 @@ function poserNote(btn){
   toast(val ? 'Ta note : ' + fmtNote(val) + '/10' : 'Note retirée', 'ok');
   if (S.shared){ envoyerNote(box.dataset.rate, val); return; }
   if (c.ep) setEpNote(c.id, val); else setNote(c.id, val);
-  majNotes();
-
-
+  majNotes(box.dataset.rate);
 }
-
-const ICON_BROOM =
-  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" ' +
-  'stroke-linecap="round" stroke-linejoin="round">' +
-  '<path d="M19 4 12 11"/><path d="m8.5 10.5 5 5"/>' +
-  '<path d="m11 13-4.2 1.1a2 2 0 0 0-1.3 1.2L4 20l4.7-1.5a2 2 0 0 0 1.2-1.3z"/></svg>';
 
 /** Tuile de la rangée « Reprendre »: vidéo, chapitre de scan ou tome. */
 function resumeTileHTML(c){
@@ -351,7 +357,7 @@ function resumeTileHTML(c){
     meta = (c.doc.vol != null ? esc(c.doc.title) : esc(c.doc.ext.toUpperCase())) +
            '<span class="sep"></span>' + Math.round(pct) + ' %';
   }
-  return '<div class="tile resume" tabindex="0" ' + tgt.attr + '="' + esc(tgt.val) + '">' +
+  return '<div class="tile resume" tabindex="0" role="button" ' + tgt.attr + '="' + esc(tgt.val) + '">' +
       face +
       '<div class="veil"></div><div class="play"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="m6 4 14 8-14 8z"/></svg></div>' +
       '<div class="tags">' +
@@ -372,7 +378,7 @@ function tileHTML(e){
   const p = getProgress(e);
   const pct = p && p.d ? Math.min(100, p.t / p.d * 100) : 0;
   const season = a && a.seasonList.length > 1 ? seasonLabel(e.seasonKey) + ' · ' : '';
-  return '<div class="tile" tabindex="0" data-play="' + esc(e.rel) + '">' +
+  return '<div class="tile" tabindex="0" role="button" data-play="' + esc(e.rel) + '">' +
     '<div class="th' + classeSpoil(e) + '" data-thumb="' + esc(e.rel) + '">' +
       '<div class="ph">' + (e.ep != null ? esc(e.ep) : '▶') + '</div>' +
       '<div class="veil"></div><div class="play"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="m6 4 14 8-14 8z"/></svg></div>' +
@@ -571,7 +577,7 @@ function renderDocs(key){
 }
 function docPosterHTML(a){
   const initials = a.title.split(/\s+/).slice(0,2).map(w => w[0]).join('').toUpperCase();
-  return '<div class="tile poster" tabindex="0" data-docs="' + esc(a.key) + '">' +
+  return '<div class="tile poster" tabindex="0" role="link" data-docs="' + esc(a.key) + '">' +
     '<div class="th"><div class="ph">' + esc(initials) + '</div>' +
       artTag(a) +
       '<div class="veil"></div>' +
@@ -871,10 +877,12 @@ function filterBarHTML(champ, sorts){
         esc(txt) + '</option>').join('') +
     '</select></label></div>';
 }
+/* Sans « apres », on repeint la liste qu'on regarde: « Tout » reste « Tout »
+   au lieu de retomber sur la liste des séries (S.view dit laquelle). */
 function wireFilters(root, apres){
   $$('[data-f]', root).forEach(s => s.addEventListener('change', () => {
     S.filter[s.dataset.f] = s.value;
-    if (apres) apres(); else { renderList('all'); hydrate(); }
+    if (apres) apres(); else { renderList(S.view === 'tout' ? 'tout' : 'all'); hydrate(); }
   }));
 }
 
@@ -1031,8 +1039,11 @@ document.addEventListener('click', (ev) => {
   }
   if (t.dataset.go)   { S.view = t.dataset.go; S.query = ''; $('#q').value = ''; render(); window.scrollTo(0,0); }
 });
+/* Les tuiles se disent lien (vers une fiche) ou bouton (lecture): Entree
+   les ouvre, et Espace aussi pour celles qui se disent bouton. */
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Enter' && ev.target.matches('.tile,.ep')) { ev.target.click(); ev.preventDefault(); }
+  const bouton = ev.key === ' ' && ev.target.matches('[role=button].tile');
+  if ((ev.key === 'Enter' && ev.target.matches('.tile,.ep')) || bouton){ ev.target.click(); ev.preventDefault(); }
 });
 function findEp(rel){
   for (const a of S.animes) for (const e of a.episodes) if (e.rel === rel) return e;
@@ -1100,7 +1111,21 @@ function paintArrows(rail){
   if (r) r.disabled = max <= 2 || rail.scrollLeft >= max - 2;
 }
 addEventListener('resize', () => $$('.rail').forEach(paintArrows));
-$('#q').addEventListener('input', (ev) => { S.query = ev.target.value.trim(); render(); });
+/* La recherche attend une courte pause dans la frappe: chaque lettre
+   reconstruisait toute la vue sur quelques milliers de videos. Vider le
+   champ, lui, ramene tout de suite. Au declenchement on relit le champ: un
+   clic entre-temps a pu le vider et changer de page. */
+let rechercheT = 0;
+$('#q').addEventListener('input', (ev) => {
+  clearTimeout(rechercheT);
+  const lancer = () => {
+    const q = $('#q').value.trim();
+    if (q === S.query) return;
+    S.query = q; render();
+  };
+  if (!ev.target.value.trim()) lancer();
+  else rechercheT = setTimeout(lancer, 180);
+});
 function refresh(){
   if (S.mode === 'fs')        return scan();
   if (S.mode === 'http')      return autoDetect();
@@ -1113,7 +1138,7 @@ addEventListener('scroll', () => $('#topbar').classList.toggle('solid', scrollY 
 addEventListener('keydown', (ev) => {
   // Ctrl+R recharge la page: ce n'est pas un « R » de rescan
   if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.target.matches('input,textarea,select')) return;
-  if ($('#player').hidden && $('#reader').hidden && $('#edits').hidden){
+  if ($('#player').hidden && $('#reader').hidden && $('#edits').hidden && $('#annoter').hidden && $('#scanview').hidden){
 
     if (ev.key === '/' ){ ev.preventDefault(); $('#q').focus(); }
     if (ev.key === 'r' || ev.key === 'R'){ if (S.mode === 'fs' || S.mode === 'http') refresh(); }
@@ -1212,6 +1237,8 @@ function ouvrirCtx(e, x, y){
   const avant = a ? a.episodes.filter(x => x.idx <= e.idx) : [e];
   const reste = avant.filter(x => { const q = getProgress(x); return !(q && q.done); }).length;
   const season = a && a.seasonList.length > 1 ? seasonLabel(e.seasonKey) + ' · ' : '';
+  // ses edits, seulement s'il est vu: le menu ne contourne pas l'anti-spoiler
+  const nEdits = episodeDebloque(e) ? editsDeLEpisode(e).length : 0;
   ctxEp = e;
   ctxOuvert = performance.now();
   CTX.innerHTML =
@@ -1221,9 +1248,9 @@ function ouvrirCtx(e, x, y){
     (vu ? '<button role="menuitem" data-ctx="pasvu">' + ICO_PASVU + 'Marquer comme non vu</button>'
         : '<button role="menuitem" data-ctx="vu">' + ICO_VU + 'Marquer comme vu</button>') +
     // les edits qui montrent cet episode: seulement s'il y en a
-    (editsDeLEpisode(e).length ? '<button role="menuitem" data-ctx="edits">' +
+    (nEdits ? '<button role="menuitem" data-ctx="edits">' +
       '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M13 3 5 13.5h6L10 21l9-11h-6z"/></svg>' +
-      'Voir les edits de l’épisode<small>' + editsDeLEpisode(e).length + '</small></button>' : '') +
+      'Voir les edits de l’épisode<small>' + nEdits + '</small></button>' : '') +
     (avant.length > 1 && reste > (vu ? 0 : 1)
       ? '<button role="menuitem" data-ctx="jusque">' + ICO_JUSQUE + 'Marquer vu jusqu\'ici<small>' +
         fmtCount(reste, 'épisode', 'épisodes') + '</small></button>' : '');

@@ -13,14 +13,34 @@
 function fsaAvailable(){
   try { return typeof window.showDirectoryPicker === 'function'; } catch(e){ return false; }
 }
+/* Une seule connexion pour la page: les vignettes y passent des centaines
+   de fois. Elle se rouvre si le navigateur la ferme (autre onglet qui
+   change la base, erreur). */
 const idb = {
+  _p: null,
   open(){
-    return new Promise((res, rej) => {
+    if (idb._p) return idb._p;
+    idb._p = new Promise((res, rej) => {
       let r;
       try { r = indexedDB.open('ad2', 1); } catch(e){ return rej(e); }
       r.onupgradeneeded = () => { try { r.result.createObjectStore('kv'); } catch(e){} };
-      r.onsuccess = () => res(r.result);
+      r.onsuccess = () => {
+        const db = r.result;
+        db.onversionchange = () => { db.close(); idb._p = null; };
+        db.onclose = () => { idb._p = null; };
+        res(db);
+      };
       r.onerror   = () => rej(r.error);
+    });
+    idb._p.catch(() => { idb._p = null; });
+    return idb._p;
+  },
+  async del(k){
+    const db = await idb.open();
+    return new Promise((res, rej) => {
+      const tx = db.transaction('kv','readwrite');
+      tx.objectStore('kv').delete(k);
+      tx.oncomplete = res; tx.onerror = () => rej(tx.error);
     });
   },
   async set(k, v){
@@ -153,7 +173,6 @@ async function autoDetect(){
   if (man){
     bar(60);
     S.mode = 'http';
-    S.httpBase = man.base;
     S.rootName = man.base.replace(/\/$/,'') || 'ici';
     S.pendingFiles = man.files;
     if (man.partage) adopterFiches(man.fiches);
@@ -166,7 +185,6 @@ async function autoDetect(){
     bar(50);
     await fillMeta(files);
     S.mode = 'http';
-    S.httpBase = dir;
     S.rootName = dir === './' ? (location.pathname.split('/').filter(Boolean).slice(-1)[0] || 'ici') : dir.replace(/\/$/,'');
     S.pendingFiles = files;
     await scan();
@@ -207,10 +225,23 @@ async function restoreFolder(){
   } catch(e){ return false; }
 }
 
+/* « Rouvrir » passe devant, mais « Ouvrir mon dossier » reste dessous: si
+   l'autorisation est refusee, ou si c'est un autre dossier qu'on veut, il
+   reste un chemin — la barre du haut n'est pas encore la. */
 function showResume(handle){
   const box = $('#drop');
-  box.innerHTML = '<button class="btn btn-primary" id="btnResume">Rouvrir « ' + esc(handle.name) + ' »</button>'
-                + '<div class="wnote">Le navigateur redemande l\'autorisation à chaque session.</div>';
+  if (!$('#btnResume')){
+    const zone = document.createElement('div');
+    zone.className = 'reprise';
+    zone.innerHTML = '<button class="btn btn-primary" id="btnResume">Rouvrir « ' + esc(handle.name) + ' »</button>'
+                   + '<div class="wnote">Le navigateur redemande l\'autorisation à chaque session.</div>';
+    box.insertBefore(zone, box.firstChild);
+    const pick = $('#btnPick');
+    if (pick){
+      pick.classList.remove('btn-primary'); pick.classList.add('btn-ghost');
+      pick.lastChild.textContent = ' Choisir un autre dossier';
+    }
+  }
   const pied = $('#wLast');
   if (pied) pied.textContent = 'Dernier dossier : ' + handle.name;
   $('#btnResume').addEventListener('click', async () => {

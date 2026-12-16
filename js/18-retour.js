@@ -17,7 +17,7 @@
  */
 "use strict";
 /* ===================================================== retour ===== */
-const CALQUES = ['#player', '#edits', '#scanview', '#reader'];
+const CALQUES = ['#player', '#edits', '#scanview', '#reader', '#annoter'];
 function unCalqueOuvert(){ return CALQUES.some(s => { const el = $(s); return el && !el.hidden; }); }
 function profondeurVoulue(){
   return ((S.view !== 'home' || S.query) && S.animes.length ? 1 : 0) + (unCalqueOuvert() ? 1 : 0);
@@ -33,9 +33,10 @@ function profondeur(){ return (history.state && history.state.netflox) || 0; }
  *   #/mushoku-tensei/saison1/3/infos  la page de l'episode
  *   #/edits  #/edits/mushoku-tensei  #/edits/mushoku-tensei/saison1/3
  *   #/series  #/tout  #/lectures  #/lectures/la-serie  #/recherche/texte
+ *   #/annoter  #/annoter/la-serie     annoter les edits (l'hote seul)
  * Collee dans un autre onglet, ou apres F5, elle rouvre le meme endroit. */
 function slugDe(t){
-  return String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
 let slugsDe = null, slugsPour = null;      // recalcules quand la bibliotheque change
@@ -74,6 +75,8 @@ function episodeDe(a, saison, num){
 }
 
 function routeActuelle(){
+  if (!$('#annoter').hidden && typeof ANN !== 'undefined')
+    return '#/annoter' + (ANN.serie && S.byKey.get(ANN.serie.key) ? '/' + slugs().get(ANN.serie.key) : '');
   if (!$('#player').hidden && S.current) return routeEpisode(S.current);
   if (!$('#edits').hidden && typeof edCtx !== 'undefined' && edCtx){
     if (edCtx.epRel) return '#/edits' + routeEpisode(findEp(edCtx.epRel)).slice(1);
@@ -81,7 +84,8 @@ function routeActuelle(){
     return '#/edits';
   }
   if (!S.animes.length) return '';
-  if (S.query) return '#/recherche/' + encodeURIComponent(S.query);
+  // la recherche garde ses « / »: chaque morceau est encode a part
+  if (S.query) return '#/recherche/' + S.query.split('/').map(encodeURIComponent).join('/');
   switch (S.view){
     case 'home':  return '';
     case 'anime': return S.byKey.get(S.animeKey) ? '#/' + slugs().get(S.animeKey) : '';
@@ -95,9 +99,11 @@ function adresse(route){ return location.pathname + location.search + route; }
 
 /** Rouvre l'endroit qu'une adresse designe. Faux si elle ne mene nulle part. */
 function appliquerRoute(hash){
-  let p;
-  try { p = decodeURIComponent(String(hash || '').replace(/^#\/?/, '')).split('/').filter(Boolean); }
-  catch(e){ return false; }
+  let p, brut;
+  try {
+    brut = String(hash || '').replace(/^#\/?/, '').split('/');
+    p = brut.map(decodeURIComponent).filter(Boolean);
+  } catch(e){ return false; }
   const vue = (v, extra) => {
     S.query = ''; $('#q').value = '';
     S.view = v; Object.assign(S, extra || {});
@@ -109,9 +115,21 @@ function appliquerRoute(hash){
     const a = serieDuSlug(s);
     if (a && n){ const e = episodeDe(a, n, quoi); if (e){ vue('anime', { animeKey: a.key, seasonKey: null }); openEditsEpisode(e.rel); return true; } }
     if (a){ vue('anime', { animeKey: a.key, seasonKey: null }); openEdits(a.key); return true; }
+    // une serie qui n'existe plus (renommee, retiree): on le dit, plutot que
+    // d'ouvrir sans un mot le fil de toute la bibliotheque
+    if (s) toast('Cette série n’est plus dans la bibliothèque : voici tous les edits');
     vue('home'); openEditsTous(); return true;
   }
-  if (t === 'recherche'){ vue('home'); S.query = s || ''; $('#q').value = S.query; render(); return true; }
+  if (t === 'recherche'){
+    vue('home'); S.query = brut.slice(1).map(decodeURIComponent).join('/'); $('#q').value = S.query; render(); return true;
+  }
+  if (t === 'annoter'){
+    const a = serieDuSlug(s);
+    vue('home');
+    // sur un lien de partage, le serveur dit un peu apres si l'on est l'hote
+    quandHoteConnu(() => { if (peutReperer()) ouvrirAnnoter(a ? a.key : null); });
+    return true;
+  }
   if (t === 'series'){ vue('all'); return true; }
   if (t === 'tout'){ vue('tout'); return true; }
   if (t === 'lectures'){ const a = serieDuSlug(s); vue('docs', { docKey: a ? a.key : null }); return true; }
@@ -145,11 +163,14 @@ function synchroniser(){
 const _afterScan = window.afterScan;
 window.afterScan = function(...args){
   const premiere = !routePrete;
-  if (premiere){ routePrete = true; retourEnCours = true; }
+  if (premiere) retourEnCours = true;
   let r;
   try { r = _afterScan.apply(this, args); }
   finally { if (premiere) retourEnCours = false; }
+  // une premiere lecture vide (dossier pas encore choisi) ne consomme pas
+  // l'adresse d'arrivee: elle s'ouvrira a la lecture qui trouve la bibliotheque
   if (premiere && S.animes.length){
+    routePrete = true;
     try { history.replaceState({ netflox: 0 }, '', adresse('')); } catch(e){}
     if (!(routeAttente && appliquerRoute(routeAttente))) synchroniser();
   }
@@ -175,6 +196,7 @@ addEventListener('popstate', () => {
       if (!$('#edits').hidden) closeEdits();
       if (!$('#scanview').hidden) closeScan();
       if (!$('#reader').hidden) closeReader();
+      if (!$('#annoter').hidden) fermerAnnoter();
       if (!appliquerRoute(location.hash)) appliquerRoute('');
     } finally {
       setTimeout(() => {
@@ -195,6 +217,7 @@ addEventListener('popstate', () => {
     // du plus haut au plus bas: un menu, un panneau, un ecran, puis la vue
     if (typeof CTX !== 'undefined' && !CTX.hidden) fermerCtx();
     else if (['#comptePanel', '#reglagesPanel'].some(id => { const p = $(id); return p && !p.hidden && (p.hidden = true); })){}
+    else if (!$('#annoter').hidden) fermerAnnoter();
     else if (!$('#player').hidden) closePlayer();
     else if (!$('#edits').hidden) closeEdits();
     else if (!$('#scanview').hidden) closeScan();

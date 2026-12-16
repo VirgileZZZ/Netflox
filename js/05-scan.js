@@ -59,7 +59,6 @@ async function scan(){
     const animes = buildLibrary(files);
     S.animes = animes;
     S.byKey  = new Map(animes.map(a => [a.key, a]));
-    S.files  = animes.reduce((n,a) => n + a.episodes.length, 0);
     store.set('root', S.rootName);
     S.canWrite = await checkWrite();
     await readSidecars();

@@ -2,16 +2,31 @@
  *
  *     node outils/tests-algo-edits.js
  *
- * Le code teste n'est pas recopie ici: il est extrait d'index.html a chaque
- * execution. Une copie se serait desynchronisee au premier reglage, et un test
- * qui verifie autre chose que le code livre ne verifie rien.
+ * Le code teste n'est pas recopie ici: il est extrait des scripts de js/ a
+ * chaque execution. Une copie se serait desynchronisee au premier reglage, et
+ * un test qui verifie autre chose que le code livre ne verifie rien.
  *
  * Les fonctions du fil touchent au stockage et a l'horloge; les deux sont
  * remplacees par des doublures, ce qui permet de faire passer trois mois en
  * une ligne et de verifier le vieillissement pour de vrai.
+ *
+ * Le hasard aussi est une doublure, a graine fixe: les verifications portent
+ * sur des maximums tires de centaines de fils, et un tirage malchanceux sur
+ * seize faisait echouer « jamais un bloc » sans que rien n'ait change. Meme
+ * graine, meme resultat; GRAINE=n pour en essayer une autre. Code de sortie
+ * 1 au premier echec, pour qu'un script appelant le voie.
  */
 const fs = require('fs');
 const path = require('path');
+
+let graine = (Number(process.env.GRAINE) >>> 0) || 20261216;
+Math.random = function () {          // mulberry32
+  graine = (graine + 0x6D2B79F5) >>> 0;
+  let t = graine;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
 
 /* Le code vit maintenant dans js/, decoupe par sujet. On recolle tout dans
    l'ordre de chargement plutot que de nommer les fichiers un par un: un
@@ -29,9 +44,13 @@ function bloc(entete) {
   if (premiere.trimEnd().endsWith('}')) return premiere;
   return src.slice(i, src.indexOf('\n}', i) + 2);
 }
+/* « const ED_LISSAGE » est aussi le debut de « const ED_LISSAGE_EDIT »: on
+   exige le nom entier, suivi de « = », sinon l'ordre des declarations
+   deciderait de ce qui est teste. */
 function ligne(prefixe) {
-  const i = src.indexOf(prefixe);
-  if (i < 0) throw new Error('introuvable dans js/ : ' + prefixe);
+  const m = new RegExp('^\\s*' + prefixe.replace(/[$]/g, '\\$&') + '\\s*=', 'm').exec(src);
+  if (!m) throw new Error('introuvable dans js/ : ' + prefixe);
+  const i = m.index + m[0].indexOf(prefixe);
   return src.slice(i, src.indexOf('\n', i));
 }
 function declaration(prefixe) {
@@ -88,7 +107,7 @@ if (process.env.DUMP) { console.log(CODE); process.exit(0); }
 
 console.log('');
 console.log('  Fil d\'edits — ' + FONCTIONS.length + ' fonctions et ' + CONSTANTES.length
-            + ' constantes extraites d\'index.html');
+            + ' constantes extraites de js/');
 
 // ---- une video de laboratoire: on la fait avancer a la main ----
 function video(duree) {

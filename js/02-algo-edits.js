@@ -498,9 +498,11 @@ function buildLibrary(files){
       e.subs = l.filter(c => c.genre === 'sub').sort((x,y) => naturalCompare(x.lang, y.lang));
       e.auds = l.filter(c => c.genre === 'aud').sort((x,y) => naturalCompare(x.lang, y.lang));
     }
-    // le plus frais en haut du fil, comme sur un telephone
+    // le plus frais en haut du fil, comme sur un telephone; mais « Edit N »
+    // compte depuis le plus ancien: un edit depose demain prend le numero
+    // suivant, et « Edit 12 » reste le meme edit
     a.edits.sort((x,y) => (y.added - x.added) || naturalCompare(x.name, y.name));
-    a.edits.forEach((e,i) => { e.idx = i; e.title = editTitle(e.base, i + 1); });
+    a.edits.forEach((e,i) => { e.idx = i; e.title = editTitle(e.base, a.edits.length - i); });
     a.editSize = a.edits.reduce((n,e) => n + e.size, 0);
     a.art = pickArt(a.images.filter(i => !i.inChapter && !i.inEdits), a.folder);
     a.docs.sort((x,y) => naturalCompare(x.name,y.name));

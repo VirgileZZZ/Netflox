@@ -97,6 +97,12 @@ async function pageUrl(img){
   svUrls.set(img.rel, src.url);
   return src.url;
 }
+/** Libère une page. */
+function trimPage(rel){
+  const url = svUrls.get(rel);
+  if (url && url.startsWith('blob:')) URL.revokeObjectURL(url);
+  svUrls.delete(rel);
+}
 /** Libère les pages hors de la fenêtre courante: 3066 pages ne tiennent pas en mémoire. */
 function trimPages(keep){
   for (const [rel, url] of svUrls){
@@ -143,20 +149,36 @@ async function renderScan(){
   if (scanMode() === 'scroll'){
     stage.innerHTML = svCtx.c.pages.map((p,i) =>
       '<div class="sv-slot" data-i="' + i + '"><span class="sv-num">' + (i+1) + '</span></div>').join('');
-    // chargement au fil du défilement, et libération de ce qui s'éloigne
+    /* Chargement au fil du defilement, et liberation de ce qui s'eloigne:
+       une page sortie de la marge rend son image et son URL. Sa case garde
+       la hauteur qu'elle avait, sinon tout ce qui suit remonterait d'un coup
+       sous les yeux; elle la rend quand l'image revient. */
     svObs = new IntersectionObserver(async (entries) => {
       for (const en of entries){
-        const i = +en.target.dataset.i;
-        if (!en.isIntersecting) continue;
+        const slot = en.target, i = +slot.dataset.i;
+        if (!svCtx) return;
+        const page = svCtx.c.pages[i];
+        if (!en.isIntersecting){
+          slot.dataset.loin = '1';
+          const vieille = slot.querySelector('img');
+          if (vieille){
+            slot.style.height = slot.offsetHeight + 'px';
+            vieille.remove();
+            trimPage(page.rel);
+          }
+          continue;
+        }
+        delete slot.dataset.loin;
         svPage = i;
         paintScanCount();
-        if (en.target.querySelector('img')) continue;
-        const url = await pageUrl(svCtx.c.pages[i]);
-        if (!url || !en.target.isConnected) continue;
+        if (slot.querySelector('img')) continue;
+        const url = await pageUrl(page);
+        if (!url || !slot.isConnected) continue;
+        if (slot.dataset.loin){ trimPage(page.rel); continue; }   // repartie pendant le chargement
         const im = document.createElement('img');
         im.src = url; im.alt = 'Page ' + (i+1);
-        im.addEventListener('load', () => im.classList.add('in'), { once:true });
-        en.target.appendChild(im);
+        im.addEventListener('load', () => { im.classList.add('in'); slot.style.height = ''; }, { once:true });
+        slot.appendChild(im);
       }
     }, { root: stage, rootMargin: '900px 0px' });
     $$('.sv-slot', stage).forEach(el => svObs.observe(el));
@@ -245,9 +267,11 @@ function showScanEnd(){
     '<button class="btn btn-ghost" id="svBack">Retour aux chapitres</button></div>';
   const g = $('#svGoNext'); if (g) g.addEventListener('click', nextChapter);
   $('#svBack').addEventListener('click', closeScan);
-  store.set('sc.' + chapSpec(svCtx.a, svCtx.g, svCtx.c), svCtx.c.pages.length - 1);
+  // par setScanPos, comme ailleurs: une date, et le fichier de la serie prevenu
+  setScanPos(chapSpec(svCtx.a, svCtx.g, svCtx.c), svCtx.c.pages.length - 1, svCtx.a.key);
 }
 function closeScan(){
+  clearTimeout(svSaveT);
   saveScanPos();
   flushProgress();
   if (svObs){ svObs.disconnect(); svObs = null; }
@@ -290,7 +314,13 @@ $('#svDir').addEventListener('click', () => {
   svPoke();
 });
 SV.addEventListener('mousemove', svPoke);
-$('#svStage').addEventListener('scroll', () => { svPoke(); saveScanPos(); }, { passive:true });
+// la position une fois le defilement pose, pas a chaque pixel
+let svSaveT = 0;
+$('#svStage').addEventListener('scroll', () => {
+  svPoke();
+  clearTimeout(svSaveT);
+  svSaveT = setTimeout(saveScanPos, 300);
+}, { passive:true });
 /* Clic: les bords tournent la page, le centre zoome sur l'endroit visé.
    Un glissement déplace la page zoomée sans jamais tourner. */
 let svDrag = null;
@@ -373,8 +403,10 @@ $('#svIn').addEventListener('click', () => { zoomAt(innerWidth/2, innerHeight/2,
 $('#svOut').addEventListener('click', () => { zoomAt(innerWidth/2, innerHeight/2, svZoom / 1.35); svPoke(); });
 $('#svLevel').addEventListener('click', () => { resetZoom(); svPoke(); });
 addEventListener('resize', () => { if (!SV.hidden && svZoom > 1) applyZoom(); });
+rendreFocusApresClic(SV);
 addEventListener('keydown', (ev) => {
   if (SV.hidden || ev.ctrlKey || ev.metaKey || ev.altKey || ev.target.matches('input,textarea,select')) return;
+  if (ev.key === ' ' && ev.target.closest('button')) return;      // au clavier, le bouton agit
 
   const k = ev.key;
   if (k === 'Escape'){ closeScan(); return; }
@@ -399,8 +431,12 @@ const coverObs = ('IntersectionObserver' in window) ? new IntersectionObserver(a
     if (!hit || !hit.c.pages.length) continue;
     const src = await srcOf(hit.c.pages[0]);
     if (!src) continue;
+    // l'image affichee, son URL blob ne sert plus: elle ne reste plus vivante
+    // jusqu'a la fermeture de la page
+    const rendre = () => { if (src.revoke) src.revoke(); };
+    en.target.addEventListener('load', () => { en.target.classList.add('in'); rendre(); }, { once:true });
+    en.target.addEventListener('error', rendre, { once:true });
     en.target.src = src.url;
-    en.target.addEventListener('load', () => en.target.classList.add('in'), { once:true });
   }
 }, { rootMargin:'400px' }) : null;
 function hydrateCovers(root){

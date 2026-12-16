@@ -31,14 +31,14 @@ const ED_GAINS = {
   "Dragon Ball Z/edits/v15025gf0000d56t8dnog65okv9e7r5g.mp4": 0.191,
   "Dragon Ball Z/edits/v26044gc0000d8qj7cnog65s74egrj3g.mov": 0.759,
   "Dragon Ball Z/edits/v26044gc0000dae0tbnog65gdjnnq8a0.mov": 0.226,
-  "Game-of-Thrones-720p-vostfr/edits/v10025g50000d45njffog65qu8m81dp0.mov": 0.295,
-  "Game-of-Thrones-720p-vostfr/edits/v14044g50000d33fmtnog65rccdsled0.mov": 0.367,
-  "Game-of-Thrones-720p-vostfr/edits/v24025gl0000d2vfhc7og65panq0i72g.mov": 0.668,
-  "Game-of-Thrones-720p-vostfr/edits/v24025gl0000d36314vog65l0kn8vl90.mov": 0.316,
-  "Game-of-Thrones-720p-vostfr/edits/v24044gl0000d4gpie7og65uugm540vg.mov": 0.582,
+  "Game-of-Thrones-1080p-vostfr-multisub/edits/v10025g50000d45njffog65qu8m81dp0.mov": 0.295,
+  "Game-of-Thrones-1080p-vostfr-multisub/edits/v14044g50000d33fmtnog65rccdsled0.mov": 0.367,
+  "Game-of-Thrones-1080p-vostfr-multisub/edits/v24025gl0000d2vfhc7og65panq0i72g.mov": 0.668,
+  "Game-of-Thrones-1080p-vostfr-multisub/edits/v24025gl0000d36314vog65l0kn8vl90.mov": 0.316,
+  "Game-of-Thrones-1080p-vostfr-multisub/edits/v24044gl0000d4gpie7og65uugm540vg.mov": 0.582,
   "chainsaw-man-720p-vostfr/edits/v09025g40000d4ct237og65pt6d7mgeg.mov": 0.172,
-  "cyberpunk-edgerunners-720p-vostfr/edits/v15044gf0000d9b5pffog65pvpd68390.mov": 0.398,
-  "cyberpunk-edgerunners-720p-vostfr/edits/v24044gl0000da3p4gnog65pu92l3oag.mov": 0.891,
+  "cyberpunk-edgerunners-1080p-vostfr-multisub/edits/v15044gf0000d9b5pffog65pvpd68390.mov": 0.398,
+  "cyberpunk-edgerunners-1080p-vostfr-multisub/edits/v24044gl0000da3p4gnog65pu92l3oag.mov": 0.891,
   "death-note-720p-vostfr/edits/ScreenRecording_09-05-2026 10-53-06_1.mov": 0.292,
   "death-note-720p-vostfr/edits/export_1788603271095.mov": 0.437,
   "death-note-720p-vostfr/edits/v10025g50000d8nsmj7og65la8vji9pg.mov": 0.232,
@@ -61,20 +61,20 @@ const ED_GAINS = {
   "death-note-720p-vostfr/edits/v26044gc0000d9vjio7og65glfb82nh0.mov": 0.229,
   "death-note-720p-vostfr/edits/v26044gc0000da5k06vog65ss7v6tu8g.mov": 0.279,
   "demon-slayer-720p-vostfr/edits/v14044g50000dadpr3vog65u66petia0.mov": 0.407,
-  "invincible-720p-vostfr/edits/v12044gd0000d7anhpfog65hpa452vrg.mov": 0.495,
-  "invincible-720p-vostfr/edits/v14044g50000d6t9k3fog65ut3cr9p90.mov": 0.708,
-  "invincible-720p-vostfr/edits/v14044g50000d6vd8ufog65kehmmhe3g.mov": 0.232,
-  "invincible-720p-vostfr/edits/v15044gf0000d5h670vog65i1gvveodg.mov": 0.556,
-  "invincible-720p-vostfr/edits/v15044gf0000d71gs97og65hl8an0mvg.mov": 0.412,
-  "invincible-720p-vostfr/edits/v1c044g50000d6tl22vog65vjmrp6tv0.mov": 0.351,
-  "invincible-720p-vostfr/edits/v1c044g50000d7meelnog65ms95s6k60.mov": 0.363,
-  "invincible-720p-vostfr/edits/v24044gl0000d6g70snog65kofvgelk0.mov": 0.24,
-  "invincible-720p-vostfr/edits/v24044gl0000d70ju07og65jq6m8k7mg.mov": 0.209,
-  "invincible-720p-vostfr/edits/v26044gc0000d383e77og65sf20h1o00.mov": 0.437,
+  "invincible-1080p-vostfr/edits/v12044gd0000d7anhpfog65hpa452vrg.mov": 0.495,
+  "invincible-1080p-vostfr/edits/v14044g50000d6t9k3fog65ut3cr9p90.mov": 0.708,
+  "invincible-1080p-vostfr/edits/v14044g50000d6vd8ufog65kehmmhe3g.mov": 0.232,
+  "invincible-1080p-vostfr/edits/v15044gf0000d5h670vog65i1gvveodg.mov": 0.556,
+  "invincible-1080p-vostfr/edits/v15044gf0000d71gs97og65hl8an0mvg.mov": 0.412,
+  "invincible-1080p-vostfr/edits/v1c044g50000d6tl22vog65vjmrp6tv0.mov": 0.351,
+  "invincible-1080p-vostfr/edits/v1c044g50000d7meelnog65ms95s6k60.mov": 0.363,
+  "invincible-1080p-vostfr/edits/v24044gl0000d6g70snog65kofvgelk0.mov": 0.24,
+  "invincible-1080p-vostfr/edits/v24044gl0000d70ju07og65jq6m8k7mg.mov": 0.209,
+  "invincible-1080p-vostfr/edits/v26044gc0000d383e77og65sf20h1o00.mov": 0.437,
   "jujutsu-kaisen-720p-vostfr/edits/export_1788008560318.mov": 0.407,
   "jujutsu-kaisen-720p-vostfr/edits/export_1788687175580.mov": 0.389,
   "jujutsu-kaisen-720p-vostfr/edits/export_1788707199935.mov": 0.537,
-  "jujutsu-kaisen-720p-vostfr/edits/v09025g40000d3igcmfog65jp2hh6mh0.mov": 0.221,
+  "chainsaw-man-720p-vostfr/edits/v09025g40000d3igcmfog65jp2hh6mh0.mov": 0.221,
   "jujutsu-kaisen-720p-vostfr/edits/v12025gd0000dadat5vog65t2k4tpimg.mov": 0.266,
   "jujutsu-kaisen-720p-vostfr/edits/v12044gd0000d8q3kdvog65jom7o42pg.mov": 0.741,
   "jujutsu-kaisen-720p-vostfr/edits/v12044gd0000d93dkqfog65ibh7pmr1g.mov": 0.422,
@@ -93,149 +93,149 @@ const ED_GAINS = {
   "jujutsu-kaisen-720p-vostfr/edits/v26044gc0000da9dkq7og65ul5k3lbu0.mov": 0.324,
   "jujutsu-kaisen-720p-vostfr/edits/v26044gc0000daelhcvog65r0gk4t380.mov": 0.207,
   "mushoku-tensei-720p-vostfr/edits/ScreenRecording_07-28-2026 22-07-25_1.mov": 0.305,
-  "mushoku-tensei-720p-vostfr/edits/ScreenRecording_07-30-2026 14-04-31_1.mov": 0.305,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/ScreenRecording_07-30-2026 14-04-31_1.mov": 0.305,
   "mushoku-tensei-720p-vostfr/edits/ScreenRecording_08-23-2026 10-59-33_1.mov": 0.412,
   "mushoku-tensei-720p-vostfr/edits/ScreenRecording_08-28-2026 10-32-07_1_576x576.mp4": 0.513,
-  "mushoku-tensei-720p-vostfr/edits/any_more_wifes.MOV": 0.313,
-  "mushoku-tensei-720p-vostfr/edits/export_1784916812383.mov": 0.7,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/any_more_wifes.MOV": 0.313,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1784916812383.mov": 0.7,
   "mushoku-tensei-720p-vostfr/edits/export_1785332900917.mov": 0.531,
-  "mushoku-tensei-720p-vostfr/edits/export_1785335429622.mov": 0.923,
-  "mushoku-tensei-720p-vostfr/edits/export_1785357893558.mov": 0.452,
-  "mushoku-tensei-720p-vostfr/edits/export_1785410456201.mov": 0.372,
-  "mushoku-tensei-720p-vostfr/edits/export_1785413399607.mov": 0.501,
-  "mushoku-tensei-720p-vostfr/edits/export_1785433237919.mov": 0.617,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1785335429622.mov": 0.923,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1785357893558.mov": 0.452,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1785410456201.mov": 0.372,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1785413399607.mov": 0.501,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1785433237919.mov": 0.617,
   "mushoku-tensei-720p-vostfr/edits/export_1785451827098.mov": 0.55,
-  "mushoku-tensei-720p-vostfr/edits/export_1785497722085.mov": 0.841,
-  "mushoku-tensei-720p-vostfr/edits/export_1785512953958.mov": 0.624,
-  "mushoku-tensei-720p-vostfr/edits/export_1785560404618.mov": 0.422,
-  "mushoku-tensei-720p-vostfr/edits/export_1785618541776.mov": 0.462,
-  "mushoku-tensei-720p-vostfr/edits/export_1785675935929.mov": 0.61,
-  "mushoku-tensei-720p-vostfr/edits/export_1787767714319.mov": 0.507,
-  "mushoku-tensei-720p-vostfr/edits/export_1787917012185.mov": 0.479,
-  "mushoku-tensei-720p-vostfr/edits/v10025g50000dad61unog65mgodhv45g.mp4": 0.138,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1785497722085.mov": 0.841,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1785512953958.mov": 0.624,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1785560404618.mov": 0.422,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1785618541776.mov": 0.462,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1785675935929.mov": 0.61,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1787767714319.mov": 0.507,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/export_1787917012185.mov": 0.479,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v10025g50000dad61unog65mgodhv45g.mp4": 0.138,
   "mushoku-tensei-720p-vostfr/edits/v12025gd0000d9nkgkvog65k37m7ctj0.mov": 0.282,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d7sfqsvog65jr69r05t0.mov": 0.427,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d8287rfog65ioetk5t80.mov": 0.372,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d8is9nnog65qgti86vpg.mov": 0.335,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d7sfqsvog65jr69r05t0.mov": 0.427,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d8287rfog65ioetk5t80.mov": 0.372,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d8is9nnog65qgti86vpg.mov": 0.335,
   "mushoku-tensei-720p-vostfr/edits/v12044gd0000d8j041fog65m5k4670e0.mov": 0.257,
   "mushoku-tensei-720p-vostfr/edits/v12044gd0000d8j094fog65r2k7nhn40.mov": 0.269,
   "mushoku-tensei-720p-vostfr/edits/v12044gd0000d8k7pknog65h10ehb070.mov": 0.372,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d8np35vog65pas88hd40.mov": 0.589,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d8q4qr7og65hs59mt4ig.mov": 0.219,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d94iu2fog65vkpvrg2pg.mov": 0.412,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d8np35vog65pas88hd40.mov": 0.589,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d8q4qr7og65hs59mt4ig.mov": 0.219,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d94iu2fog65vkpvrg2pg.mov": 0.412,
   "mushoku-tensei-720p-vostfr/edits/v12044gd0000d94m40vog65nenl3pj7g.mov": 0.234,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d959kbnog65pln3jdq5g.mov": 0.299,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d980vefog65v20oq3oj0.mov": 0.174,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d9aiqrfog65goavnv0kg.mov": 0.661,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d9c1cdvog65ienv7nto0.mov": 0.871,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d959kbnog65pln3jdq5g.mov": 0.299,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d980vefog65v20oq3oj0.mov": 0.174,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d9aiqrfog65goavnv0kg.mov": 0.661,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d9c1cdvog65ienv7nto0.mov": 0.871,
   "mushoku-tensei-720p-vostfr/edits/v12044gd0000d9gl5o7og65i90msqo4g.mov": 0.966,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d9is0vfog65rtogebhcg.mov": 0.813,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d9jcgtvog65r8b6jhp4g.mov": 0.226,
-  "mushoku-tensei-720p-vostfr/edits/v12044gd0000d9qhkivog65me62tmii0.MP4": 0.229,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d9is0vfog65rtogebhcg.mov": 0.813,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d9jcgtvog65r8b6jhp4g.mov": 0.226,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v12044gd0000d9qhkivog65me62tmii0.MP4": 0.229,
   "mushoku-tensei-720p-vostfr/edits/v12044gd0000da6d34vog65oqgad8r0g.mov": 0.279,
-  "mushoku-tensei-720p-vostfr/edits/v14025g50000d8on47vog65ik1qghqjg.mov": 0.214,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v14025g50000d8on47vog65ik1qghqjg.mov": 0.214,
   "mushoku-tensei-720p-vostfr/edits/v14025g50000d8s0nsnog65l39pt5gu0.mov": 0.155,
-  "mushoku-tensei-720p-vostfr/edits/v14025g50000d97odc7og65m9br3smjg.mov": 0.452,
-  "mushoku-tensei-720p-vostfr/edits/v14025g50000d9c9tsfog65kl1aufsf0.mov": 0.389,
-  "mushoku-tensei-720p-vostfr/edits/v14025g50000d9hi92vog65og5d3u380.mov": 0.214,
-  "mushoku-tensei-720p-vostfr/edits/v14025g50000d9l55gnog65urbfe096g.mov": 0.257,
-  "mushoku-tensei-720p-vostfr/edits/v14025g50000d9qr7f7og65tn7slgh7g.mov": 0.313,
-  "mushoku-tensei-720p-vostfr/edits/v14044g50000d956ujfog65j811eivp0.mov": 0.452,
-  "mushoku-tensei-720p-vostfr/edits/v14044g50000d97urpnog65hn60mvuk0.mov": 0.331,
-  "mushoku-tensei-720p-vostfr/edits/v14044g50000d9a1pdnog65o0r5tmkj0.mov": 0.224,
-  "mushoku-tensei-720p-vostfr/edits/v14044g50000d9ghcmnog65s0i8kvkhg.mov": 0.394,
-  "mushoku-tensei-720p-vostfr/edits/v15025gf0000d97j677og65p2qm3b7e0.MP4": 0.232,
-  "mushoku-tensei-720p-vostfr/edits/v15025gf0000d9egko7og65i5rnghsl0.mov": 0.157,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v14025g50000d97odc7og65m9br3smjg.mov": 0.452,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v14025g50000d9c9tsfog65kl1aufsf0.mov": 0.389,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v14025g50000d9hi92vog65og5d3u380.mov": 0.214,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v14025g50000d9l55gnog65urbfe096g.mov": 0.257,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v14025g50000d9qr7f7og65tn7slgh7g.mov": 0.313,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v14044g50000d956ujfog65j811eivp0.mov": 0.452,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v14044g50000d97urpnog65hn60mvuk0.mov": 0.331,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v14044g50000d9a1pdnog65o0r5tmkj0.mov": 0.224,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v14044g50000d9ghcmnog65s0i8kvkhg.mov": 0.394,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v15025gf0000d97j677og65p2qm3b7e0.MP4": 0.232,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v15025gf0000d9egko7og65i5rnghsl0.mov": 0.157,
   "mushoku-tensei-720p-vostfr/edits/v15044gf0000d8jjoofog65us0jc1u60.mov": 0.232,
   "mushoku-tensei-720p-vostfr/edits/v15044gf0000d8k4g7vog65m98najjr0.mov": 0.245,
-  "mushoku-tensei-720p-vostfr/edits/v15044gf0000d9art9fog65sregpqd0g.mov": 0.813,
-  "mushoku-tensei-720p-vostfr/edits/v15044gf0000d9e7pd7og65jf2rbvk90.mov": 0.575,
-  "mushoku-tensei-720p-vostfr/edits/v15044gf0000d9hb61nog65srelgdupg.mov": 0.219,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v15044gf0000d9art9fog65sregpqd0g.mov": 0.813,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v15044gf0000d9e7pd7og65jf2rbvk90.mov": 0.575,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v15044gf0000d9hb61nog65srelgdupg.mov": 0.219,
   "mushoku-tensei-720p-vostfr/edits/v15044gf0000d9hkoqfog65pvb9u58ig.mov": 0.569,
-  "mushoku-tensei-720p-vostfr/edits/v15044gf0000da13hmnog65qg5cna7ug.mov": 0.412,
-  "mushoku-tensei-720p-vostfr/edits/v1c025g50000d8sgrg7og65hm56bl9vg.mov": 0.251,
-  "mushoku-tensei-720p-vostfr/edits/v1c025g50000d955sffog65mp2fdtlcg.mov": 0.282,
-  "mushoku-tensei-720p-vostfr/edits/v1c025g50000d9e2d17og65peaob5p70.mov": 0.195,
-  "mushoku-tensei-720p-vostfr/edits/v1c025g50000da9s9tvog65n2j58giqg.mov": 0.127,
-  "mushoku-tensei-720p-vostfr/edits/v1c044g50000d8bt0tnog65j19647040.mov": 0.372,
-  "mushoku-tensei-720p-vostfr/edits/v1c044g50000d8c33fvog65vf8qfegng.mov": 0.624,
-  "mushoku-tensei-720p-vostfr/edits/v1c044g50000d8h5dfvog65s5c51dgtg.mov": 0.184,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v15044gf0000da13hmnog65qg5cna7ug.mov": 0.412,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c025g50000d8sgrg7og65hm56bl9vg.mov": 0.251,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c025g50000d955sffog65mp2fdtlcg.mov": 0.282,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c025g50000d9e2d17og65peaob5p70.mov": 0.195,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c025g50000da9s9tvog65n2j58giqg.mov": 0.127,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c044g50000d8bt0tnog65j19647040.mov": 0.372,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c044g50000d8c33fvog65vf8qfegng.mov": 0.624,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c044g50000d8h5dfvog65s5c51dgtg.mov": 0.184,
   "mushoku-tensei-720p-vostfr/edits/v1c044g50000d9a2297og65htt00360g.mov": 0.589,
-  "mushoku-tensei-720p-vostfr/edits/v1c044g50000d9h00p7og65lfhk0tmng.mov": 0.305,
-  "mushoku-tensei-720p-vostfr/edits/v1c044g50000d9i0lh7og65loqp4ptl0.mov": 0.832,
-  "mushoku-tensei-720p-vostfr/edits/v1c044g50000d9l5857og65ge5v49230.mov": 0.285,
-  "mushoku-tensei-720p-vostfr/edits/v1c044g50000d9o7b5nog65ue6tmro2g.mov": 0.624,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c044g50000d9h00p7og65lfhk0tmng.mov": 0.305,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c044g50000d9i0lh7og65loqp4ptl0.mov": 0.832,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c044g50000d9l5857og65ge5v49230.mov": 0.285,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v1c044g50000d9o7b5nog65ue6tmro2g.mov": 0.624,
   "mushoku-tensei-720p-vostfr/edits/v24025gl0000d8kkif7og65it5vobd80.mov": 0.251,
   "mushoku-tensei-720p-vostfr/edits/v24025gl0000d8kmntvog65p76dcn5ug.mov": 0.232,
-  "mushoku-tensei-720p-vostfr/edits/v24025gl0000d8upg6fog65h200our9g.mov": 0.272,
-  "mushoku-tensei-720p-vostfr/edits/v24025gl0000d9b58f7og65ta3a83rj0.mov": 0.638,
-  "mushoku-tensei-720p-vostfr/edits/v24025gl0000da4ugpfog65h14p3nd70.mov": 0.224,
-  "mushoku-tensei-720p-vostfr/edits/v24044gl0000d82r937og65tc311mrl0.mov": 0.266,
-  "mushoku-tensei-720p-vostfr/edits/v24044gl0000d86v6bnog65nh98kta20.mov": 0.367,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v24025gl0000d8upg6fog65h200our9g.mov": 0.272,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v24025gl0000d9b58f7og65ta3a83rj0.mov": 0.638,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v24025gl0000da4ugpfog65h14p3nd70.mov": 0.224,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v24044gl0000d82r937og65tc311mrl0.mov": 0.266,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v24044gl0000d86v6bnog65nh98kta20.mov": 0.367,
   "mushoku-tensei-720p-vostfr/edits/v24044gl0000d8g8l77og65m0am1so4g.mov": 0.841,
   "mushoku-tensei-720p-vostfr/edits/v24044gl0000d8ivgn7og65mfg0d1nrg.mov": 0.543,
   "mushoku-tensei-720p-vostfr/edits/v24044gl0000d8k908vog65p0dqjhpbg.mov": 0.861,
-  "mushoku-tensei-720p-vostfr/edits/v24044gl0000d96p8hnog65qojqq1epg.mov": 0.372,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v24044gl0000d96p8hnog65qojqq1epg.mov": 0.372,
   "mushoku-tensei-720p-vostfr/edits/v24044gl0000d9762avog65n5f2elk4g.mov": 0.305,
-  "mushoku-tensei-720p-vostfr/edits/v24044gl0000d986hb7og65o5jj7b5rg.mov": 0.251,
-  "mushoku-tensei-720p-vostfr/edits/v24044gl0000d9if4g7og65ofr6pedn0.mov": 0.224,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v24044gl0000d986hb7og65o5jj7b5rg.mov": 0.251,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v24044gl0000d9if4g7og65ofr6pedn0.mov": 0.224,
   "mushoku-tensei-720p-vostfr/edits/v24044gl0000d9j5juvog65kmm8nkuog.mov": 0.272,
-  "mushoku-tensei-720p-vostfr/edits/v24044gl0000d9jrj7vog65qqa1c39e0.mov": 0.245,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v24044gl0000d9jrj7vog65qqa1c39e0.mov": 0.245,
   "mushoku-tensei-720p-vostfr/edits/v24044gl0000d9l4udnog65geg9seun0.mov": 0.394,
   "mushoku-tensei-720p-vostfr/edits/v24044gl0000d9mf46fog65qojq8aj60.MP4": 0.531,
   "mushoku-tensei-720p-vostfr/edits/v24044gl0000d9mjkdvog65g99c11hr0.MP4": 0.24,
-  "mushoku-tensei-720p-vostfr/edits/v24044gl0000d9n460nog65q3bt2q2s0.MP4": 0.295,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000d85d4cfog65q6mni2fe0.mov": 0.398,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000d8qo1j7og65nmvb9bj80.mov": 0.955,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v24044gl0000d9n460nog65q3bt2q2s0.MP4": 0.295,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000d85d4cfog65q6mni2fe0.mov": 0.398,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000d8qo1j7og65nmvb9bj80.mov": 0.955,
   "mushoku-tensei-720p-vostfr/edits/v26044gc0000d8uno6fog65mqe6rbqd0.mov": 0.243,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000d959conog65n2no4bkfg.mov": 0.638,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000d97ft8vog65k5pespptg.mov": 0.813,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000d98fcdvog65i2gmll2eg.mp4": 0.462,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000d959conog65n2no4bkfg.mov": 0.638,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000d97ft8vog65k5pespptg.mov": 0.813,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000d98fcdvog65i2gmll2eg.mp4": 0.462,
   "mushoku-tensei-720p-vostfr/edits/v26044gc0000d99ubd7og65u1q8vmpo0.mov": 0.266,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000d9a0ns7og65teu7lclgg.mov": 0.452,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000d9a0ns7og65teu7lclgg.mov": 0.452,
   "mushoku-tensei-720p-vostfr/edits/v26044gc0000d9ajdk7og65uut37fa50.mov": 0.955,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000d9b8ionog65k406tdgcg.mov": 0.245,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000d9bkq5vog65rsluadrc0.mov": 0.61,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000d9b8ionog65k406tdgcg.mov": 0.245,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000d9bkq5vog65rsluadrc0.mov": 0.61,
   "mushoku-tensei-720p-vostfr/edits/v26044gc0000d9d3b4vog65i1i0b4itg.mov": 0.495,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000d9hqttnog65i2gmmhdug.mov": 0.75,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000d9t0vlfog65ssotpqrv0.mov": 0.462,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000da1an5fog65v9on8cm9g.mov": 0.24,
-  "mushoku-tensei-720p-vostfr/edits/v26044gc0000daa5quvog65ott0qrpig.mov": 0.316,
-  "mushoku-tensei-720p-vostfr/edits/v29025g50000d9aip47og65h5f9ic040.mov": 0.575,
-  "mushoku-tensei-720p-vostfr/edits/v29025g50000d9aqtj7og65qp36bcbjg.mov": 0.501,
-  "mushoku-tensei-720p-vostfr/edits/v29025g50000da6tli7og65jvcum1kf0.mov": 0.292,
-  "mushoku-tensei-720p-vostfr/edits/v29025g50000daccml7og65o4dtbptb0.mov": 0.197,
-  "rick-et-morty-720p-vostfr/edits/ScreenRecording_07-30-2026 10-52-43_1.mov": 0.335,
-  "rick-et-morty-720p-vostfr/edits/ScreenRecording_09-06-2026 17-05-58_1.mov": 0.407,
-  "rick-et-morty-720p-vostfr/edits/export_1786057050792.mov": 0.417,
-  "rick-et-morty-720p-vostfr/edits/export_1788707272831.mov": 0.501,
-  "rick-et-morty-720p-vostfr/edits/export_1788707413791.mov": 0.582,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000d9hqttnog65i2gmmhdug.mov": 0.75,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000d9t0vlfog65ssotpqrv0.mov": 0.462,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000da1an5fog65v9on8cm9g.mov": 0.24,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v26044gc0000daa5quvog65ott0qrpig.mov": 0.316,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v29025g50000d9aip47og65h5f9ic040.mov": 0.575,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v29025g50000d9aqtj7og65qp36bcbjg.mov": 0.501,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v29025g50000da6tli7og65jvcum1kf0.mov": 0.292,
+  "mushoku-tensei-1080p-vostfr-multisub/edits/v29025g50000daccml7og65o4dtbptb0.mov": 0.197,
+  "rick-et-morty-1080p-vostfr/edits/ScreenRecording_07-30-2026 10-52-43_1.mov": 0.335,
+  "rick-et-morty-1080p-vostfr/edits/ScreenRecording_09-06-2026 17-05-58_1.mov": 0.407,
+  "rick-et-morty-1080p-vostfr/edits/export_1786057050792.mov": 0.417,
+  "rick-et-morty-1080p-vostfr/edits/export_1788707272831.mov": 0.501,
+  "rick-et-morty-1080p-vostfr/edits/export_1788707413791.mov": 0.582,
   "rick-et-morty-720p-vostfr/edits/v12044gd0000d8pgk3fog65pasceh1vg.mov": 0.166,
-  "rick-et-morty-720p-vostfr/edits/v12044gd0000d97b127og65u4v90241g.mov": 0.575,
+  "rick-et-morty-1080p-vostfr/edits/v12044gd0000d97b127og65u4v90241g.mov": 0.575,
   "rick-et-morty-720p-vostfr/edits/v12044gd0000da4rrfvog65g59tfr250.mov": 0.543,
-  "rick-et-morty-720p-vostfr/edits/v12044gd0000da8gk3fog65lhmus4neg.mov": 0.531,
-  "rick-et-morty-720p-vostfr/edits/v12044gd0000dackm17og65t32nqkuag.mov": 0.197,
-  "rick-et-morty-720p-vostfr/edits/v14025g50000da0utsvog65lsbqc05qg.mov": 0.343,
-  "rick-et-morty-720p-vostfr/edits/v14044g50000d9ji0gfog65m5drd9u7g.mov": 0.61,
-  "rick-et-morty-720p-vostfr/edits/v14044g50000d9upi1vog65olvbb67m0.mov": 0.266,
-  "rick-et-morty-720p-vostfr/edits/v14044g50000da1i5gfog65r85ahpa00.mov": 0.407,
-  "rick-et-morty-720p-vostfr/edits/v14044g50000da4glo7og65ndtqpvo7g.MP4": 0.26,
-  "rick-et-morty-720p-vostfr/edits/v14044g50000da65pnnog65p4d8312j0.mp4": 0.468,
-  "rick-et-morty-720p-vostfr/edits/v14044g50000da852mfog65m9rbi21u0.mov": 0.389,
-  "rick-et-morty-720p-vostfr/edits/v15044gf0000d9aiplnog65gl3j33egg.mov": 0.457,
-  "rick-et-morty-720p-vostfr/edits/v1c044g50000d8mn3inog65qt8g2gsh0.mov": 0.596,
+  "rick-et-morty-1080p-vostfr/edits/v12044gd0000da8gk3fog65lhmus4neg.mov": 0.531,
+  "rick-et-morty-1080p-vostfr/edits/v12044gd0000dackm17og65t32nqkuag.mov": 0.197,
+  "rick-et-morty-1080p-vostfr/edits/v14025g50000da0utsvog65lsbqc05qg.mov": 0.343,
+  "rick-et-morty-1080p-vostfr/edits/v14044g50000d9ji0gfog65m5drd9u7g.mov": 0.61,
+  "rick-et-morty-1080p-vostfr/edits/v14044g50000d9upi1vog65olvbb67m0.mov": 0.266,
+  "rick-et-morty-1080p-vostfr/edits/v14044g50000da1i5gfog65r85ahpa00.mov": 0.407,
+  "rick-et-morty-1080p-vostfr/edits/v14044g50000da4glo7og65ndtqpvo7g.MP4": 0.26,
+  "rick-et-morty-1080p-vostfr/edits/v14044g50000da65pnnog65p4d8312j0.mp4": 0.468,
+  "rick-et-morty-1080p-vostfr/edits/v14044g50000da852mfog65m9rbi21u0.mov": 0.389,
+  "rick-et-morty-1080p-vostfr/edits/v15044gf0000d9aiplnog65gl3j33egg.mov": 0.457,
+  "rick-et-morty-1080p-vostfr/edits/v1c044g50000d8mn3inog65qt8g2gsh0.mov": 0.596,
   "rick-et-morty-720p-vostfr/edits/v1c044g50000d9ic0i7og65t84mprp3g.mov": 0.305,
-  "rick-et-morty-720p-vostfr/edits/v1c044g50000d9ssgkfog65m8tcjr080.mov": 0.257,
-  "rick-et-morty-720p-vostfr/edits/v1c044g50000dac5a2nog65pogq1aum0.mov": 0.692,
-  "rick-et-morty-720p-vostfr/edits/v24044gl0000d9lpnmvog65ofchog0h0.mov": 0.363,
-  "rick-et-morty-720p-vostfr/edits/v24044gl0000dadf3jvog65nv7nkn7lg.mov": 0.272,
-  "rick-et-morty-720p-vostfr/edits/v24044gl0000dadtjq7og65tlts9vof0.mov": 0.452,
+  "rick-et-morty-1080p-vostfr/edits/v1c044g50000d9ssgkfog65m8tcjr080.mov": 0.257,
+  "rick-et-morty-1080p-vostfr/edits/v1c044g50000dac5a2nog65pogq1aum0.mov": 0.692,
+  "rick-et-morty-1080p-vostfr/edits/v24044gl0000d9lpnmvog65ofchog0h0.mov": 0.363,
+  "rick-et-morty-1080p-vostfr/edits/v24044gl0000dadf3jvog65nv7nkn7lg.mov": 0.272,
+  "rick-et-morty-1080p-vostfr/edits/v24044gl0000dadtjq7og65tlts9vof0.mov": 0.452,
   "shingeki-no-kyojin-720p-vostfr/edits/v29025g50000d95gihvog65v4lqna4jg.mov": 0.272,
   "the-quintessential-quintuplets-720p-vostfr/edits/export_1788707280513.mov": 0.617,
   "the-quintessential-quintuplets-720p-vostfr/edits/v1c044g50000dad9ip7og65l794fivlg.mov": 0.944,
-  "tokyo-ghoul-720p-vostfr/edits/v1c025g50000d98i61nog65vugk15ju0.mov": 0.158,
-  "tokyo-ghoul-720p-vostfr/edits/v1c025g50000d9bpiivog65kik0tiav0.mov": 0.214,
-  "tokyo-ghoul-720p-vostfr/edits/v1c025g50000dadum7fog65jv7c13csg.mov": 0.186
+  "tokyo-ghoul-1080p-vostfr/edits/v1c025g50000d98i61nog65vugk15ju0.mov": 0.158,
+  "tokyo-ghoul-1080p-vostfr/edits/v1c025g50000d9bpiivog65kik0tiav0.mov": 0.214,
+  "tokyo-ghoul-1080p-vostfr/edits/v1c025g50000dadum7fog65jv7c13csg.mov": 0.186
 };
 /* Un fil vertical: une video par ecran, on fait defiler au pouce ou a la
    molette. Une seule source a la fois est branchee — ouvrir 116 fichiers
@@ -283,13 +283,21 @@ function edVolume(){
 /* Repli par nom de fichier: la table est indexee par chemin, or un dossier
    renomme change tous les chemins d'un coup et les edits repartiraient au
    volume d'origine, sans que rien ne le signale. Les noms sortis de TikTok
-   sont uniques, ils suffisent a retrouver la mesure. */
+   sont uniques, ils suffisent a retrouver la mesure. Deux mesures sous le
+   meme nom ne disent plus laquelle est la bonne: ce nom-la n'a plus de repli
+   (il passe a 1) et la console le signale, plutot que le dernier gagne. */
 let edGainsParNom = null;
 function edGainDe(rel){
   if (typeof ED_GAINS[rel] === 'number') return ED_GAINS[rel];
   if (!edGainsParNom){
     edGainsParNom = {};
-    for (const k of Object.keys(ED_GAINS)) edGainsParNom[k.slice(k.lastIndexOf('/') + 1)] = ED_GAINS[k];
+    for (const k of Object.keys(ED_GAINS)){
+      const nom = k.slice(k.lastIndexOf('/') + 1);
+      if (nom in edGainsParNom && edGainsParNom[nom] !== ED_GAINS[k]){
+        if (edGainsParNom[nom] !== null) console.warn('ED_GAINS: deux mesures pour « ' + nom + ' », repli par nom coupé');
+        edGainsParNom[nom] = null;
+      } else edGainsParNom[nom] = ED_GAINS[k];
+    }
   }
   const g = edGainsParNom[String(rel).slice(String(rel).lastIndexOf('/') + 1)];
   return typeof g === 'number' ? g : 1;
@@ -473,15 +481,13 @@ function edPurgerStats(){
 function edContexte(){
   const commences = {};
   const maintenant = Date.now();
-  let encours = null, recent = 0;
   for (const a of S.animes){
     const at = lastWatched(a);
     if (!at) continue;
     // une serie regardee aujourd'hui vaut 1, il y a deux mois 0,5, il y a un an 0,02
     commences[a.key] = Math.pow(.5, (maintenant - at) / 86400000 / ED_SUIVI_DEMI);
-    if (at > recent){ recent = at; encours = a.key; }   // la serie en cours
   }
-  return { stats: edStats(), commences, encours };
+  return { stats: edStats(), commences };
 }
 /* Un onglet caché n'est pas un regard: on ferme la mesure et on la rouvre au
    retour, sinon une nuit en arrière-plan ferait passer un edit pour un chef
@@ -510,7 +516,8 @@ addEventListener('visibilitychange', () => {
 const ED_RETRI_PALIER = 15;
 const ED_RETRI_MIN = 8;      // en dessous, la queue est trop courte pour valoir le detour
 function edRetrier(){
-  if (!edCtx || ED.hidden || edCible !== null) return;
+  // le fil d'un episode est fige: on ne rebat pas sa queue
+  if (!edCtx || ED.hidden || edCible !== null || edCtx.episode) return;
   const depart = edCtx.i + 3;        // i-1 a i+2 sont charges: on les laisse
   if (depart < 0 || edCtx.list.length - depart < ED_RETRI_MIN) return;
   /* Le tirage porte sur la bibliotheque entiere, pas sur le seul suffixe: les
@@ -688,12 +695,29 @@ function editsDeLEpisode(ep){
   const court = ep.rel.slice(a.key.length + 1), sp = spoilMap();
   return a.edits.filter(x => sp[x.rel] === court);
 }
-/** Le fil des edits d'un episode; `depuisRel` pour commencer sur l'un d'eux. */
-function openEditsEpisode(rel, depuisRel){
+/** Vu jusqu'au bout, lui ou un episode plus loin dans la serie: la meme regle
+    que filtrerSpoils, ses edits ne gachent plus rien. */
+function episodeDebloque(ep){
+  const a = S.byKey.get(ep.anime);
+  if (!a) return true;
+  for (const x of a.episodes){
+    if (x.idx < ep.idx) continue;
+    const p = getProgress(x);
+    if (p && p.done) return true;
+  }
+  return false;
+}
+/** Le fil des edits d'un episode; `depuisRel` pour commencer sur l'un d'eux.
+    Un episode pas encore vu ne s'ouvre qu'apres un « Voir quand meme »: ses
+    edits le racontent, et le fil principal les cache pour cette raison. */
+function openEditsEpisode(rel, depuisRel, quandMeme){
   const ep = findEp(rel);
   if (!ep) return;
   const l = editsDeLEpisode(ep);
   if (!l.length) return toast('Aucun edit rangé sur cet épisode', 'bad');
+  if (!quandMeme && !episodeDebloque(ep))
+    return toastAction('Pas encore vu : ses edits le spoilent', 'Voir quand même',
+                       () => openEditsEpisode(rel, depuisRel, true));
   const a = S.byKey.get(ep.anime);
   // un seul episode, choisi expres: ses edits sont tous montres, et le bouton
   // des spoilers n'aurait rien a cacher ni a devoiler — il disparait
@@ -713,6 +737,7 @@ function edOuvrir(edits, defaut, depart, garderRel, priorite){
   if (priorite) file.list = prioriserDebloques(file.list, tri.place);
   edCtx = { list: file.list, i: -1, defaut, tous, priorite: !!priorite };
   $('#edSpoil').hidden = false;
+  if (typeof peindreEntreeAnnoter === 'function') peindreEntreeAnnoter();   // l'hote: « Annoter »
   ED.hidden = false;
   document.body.style.overflow = 'hidden';
   const garde = garderRel ? edCtx.list.findIndex(e => e.rel === garderRel) : -1;
@@ -726,7 +751,9 @@ function edRendre(caches, start){
   paintEdSpoil(caches);
   edPeindreNom(null);
   $('#edSub').textContent = fmtCount(edCtx.list.length, 'edit', 'edits') +
-    (!revus ? '' : neufs ? ' · ' + neufs + ' nouveau' + (neufs > 1 ? 'x' : '') + ' en tête'
+    // « en tete » seulement depuis une oeuvre, ou prioriserDebloques les y met;
+    // le fil global les avantage sans les aligner devant
+    (!revus ? '' : neufs ? ' · ' + neufs + ' nouveau' + (neufs > 1 ? 'x' : '') + (edCtx.priorite ? ' en tête' : '')
                          : ' · tous déjà vus');
   if (!edCtx.list.length){
     // tout spoile la suite: le fil s'ouvre quand meme, pour le bouton du haut
@@ -1117,6 +1144,7 @@ $('#edRail').addEventListener('loadedmetadata', (ev) => {
   if (e && m) m.textContent = edLegende(e, ev.target);
 }, true);
 
+rendreFocusApresClic(ED);
 addEventListener('keydown', (ev) => {
   if (ED.hidden || ev.ctrlKey || ev.metaKey || ev.altKey || ev.target.matches('input,textarea,select')) return;
   if (ev.key === ' ' && ev.target.closest('button,[role=slider]')) return;

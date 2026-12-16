@@ -118,14 +118,62 @@ const thumbObserver = ('IntersectionObserver' in window) ? new IntersectionObser
   }
 }, { rootMargin:'250px' }) : null;
 
+/* Les vignettes vivent dans IndexedDB, plus dans localStorage: 1 300
+   episodes en JPEG faisaient bien plus que ses 5 Mo, et chaque debordement
+   effacait la moitie des vignettes — et risquait d'emporter une
+   progression avec. La memoire de la page garde celles deja lues, pour
+   repeindre une liste sans attendre la base. Base indisponible (navigation
+   privee): elles restent le temps de la page. */
+const vignettes = new Map();
+function vignetteConnue(rel){
+  return vignettes.get(rel) || store.get('th.' + rel, null);    // l'ancien rangement, le temps qu'il se vide
+}
+async function lireVignette(rel){
+  const m = vignettes.get(rel);
+  if (m) return m;
+  let url = null;
+  try { url = await idb.get('th.' + rel); } catch(e){}
+  if (!url){
+    url = store.get('th.' + rel, null);
+    if (url) garderVignette(rel, url);           // migre a la premiere lecture
+  }
+  if (typeof url === 'string') vignettes.set(rel, url);
+  return typeof url === 'string' ? url : null;
+}
+function garderVignette(rel, url){
+  vignettes.set(rel, url);
+  idb.set('th.' + rel, url).then(() => store.del('th.' + rel), () => {});
+}
+/* Ce qui reste de l'ancien rangement part dans la base, par petits
+   paquets, quand la page n'a rien d'autre a faire: la place se libere pour
+   ce qui compte vraiment dans localStorage. */
+function viderAnciennesVignettes(){
+  const cles = store.keys().filter(k => k.startsWith('th.')).slice(0, 40);
+  if (!cles.length) return;
+  Promise.all(cles.map(k => {
+    const url = store.get(k, null);
+    return typeof url === 'string'
+      ? idb.set(k, url).then(() => store.del(k))
+      : Promise.resolve(store.del(k));
+  })).then(() => plusTard(viderAnciennesVignettes), () => {});
+}
+function plusTard(fn){
+  if ('requestIdleCallback' in window) requestIdleCallback(fn, { timeout: 5000 });
+  else setTimeout(fn, 400);
+}
+setTimeout(() => plusTard(viderAnciennesVignettes), 6000);
+
 function queueThumb(el){
   const rel = el.dataset.thumb;
-  const cached = store.get('th.' + rel, null);
-  if (cached) return paintThumb(el, cached);
-  const ep = findEp(rel);
-  if (!ep || ep.play !== 'native') return;         // on ne sait pas décoder un .ts hors lecteur
-  thumbQueue.push({ el, ep });
-  pumpThumbs();
+  const m = vignettes.get(rel);
+  if (m) return paintThumb(el, m);
+  lireVignette(rel).then(url => {
+    if (url) return paintThumb(el, url);
+    const ep = findEp(rel);
+    if (!ep || ep.play !== 'native') return;       // on ne sait pas décoder un .ts hors lecteur
+    thumbQueue.push({ el, ep });
+    pumpThumbs();
+  });
 }
 function paintThumb(el, url){
   if (el.querySelector('img[data-thumbimg]')) return;
@@ -141,14 +189,18 @@ function pumpThumbs(){
     const job = thumbQueue.shift();
     thumbBusy++;
     makeThumb(job.ep).then(url => {
-      if (url){ store.set('th.' + job.ep.rel, url); paintThumb(job.el, url); }
+      if (url){ garderVignette(job.ep.rel, url); paintThumb(job.el, url); }
     }).catch(()=>{}).finally(() => { thumbBusy--; pumpThumbs(); });
   }
 }
-function makeThumb(ep){
-  return new Promise(async (resolve) => {
-    const src = await srcOf(ep);
-    if (!src) return resolve(null);
+/* srcOf est attendu hors de la promesse: un echec dans un executeur async
+   laissait la promesse en suspens pour toujours, thumbBusy ne redescendait
+   jamais, et deux echecs gelaient toute la file. */
+async function makeThumb(ep){
+  let src = null;
+  try { src = await srcOf(ep); } catch(e){ return null; }
+  if (!src) return null;
+  return new Promise((resolve) => {
     const url = src.url;
     const v = document.createElement('video');
     let done = false;

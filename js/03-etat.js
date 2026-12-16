@@ -32,7 +32,6 @@ const S = {
   estHote: false,          // partage: c'est la machine de l'hote qui regarde
   monVote: null,           // partage: l'empreinte publiee de son identifiant de vote
 
-  httpBase: null,
   rootName: '',
   view: 'home',
   animeKey: null,
@@ -53,7 +52,7 @@ const S = {
 /* ------------------------------------------------------- stockage --- */
 const store = (() => {
   let mem = {};
-  let ok = true;
+  let ok = true, plein = false;
   try { localStorage.setItem('ad2.t','1'); localStorage.removeItem('ad2.t'); }
   catch(e){ ok = false; }
   // navigation privee, stockage bloque: tout marche, mais rien ne sera garde — on le dit
@@ -65,21 +64,40 @@ const store = (() => {
             return v == null ? d : JSON.parse(v); }
       catch(e){ return d; }
     },
+    /* Plein: on libere les vieilles vignettes encore la et on reessaie. Si
+       ca coince toujours, on le dit une fois — perdre une progression en
+       silence est pire qu'un message. */
     set(k, v){
       const s = JSON.stringify(v);
       try { if (ok) localStorage.setItem('ad2.'+k, s); else mem[k] = s; }
-      catch(e){ trimThumbs(); try { if (ok) localStorage.setItem('ad2.'+k, s); } catch(e2){} }
+      catch(e){
+        trimThumbs();
+        try { if (ok) localStorage.setItem('ad2.'+k, s); }
+        catch(e2){
+          console.warn('Stockage plein, non gardé :', k);
+          if (!plein){ plein = true; setTimeout(() => toast('Le stockage du navigateur est plein : ta progression n\'est plus gardée sur cet appareil', 'bad'), 0); }
+        }
+      }
     },
     del(k){ try { if (ok) localStorage.removeItem('ad2.'+k); else delete mem[k]; } catch(e){} },
     keys(){ try { return ok ? Object.keys(localStorage).filter(k=>k.startsWith('ad2.')).map(k=>k.slice(4)) : Object.keys(mem); } catch(e){ return []; } }
   };
 })();
+/* Les vignettes de l'ancien rangement: on les sort toutes, elles se
+   refont (et vont desormais dans IndexedDB, voir 10-vignettes.js). */
 function trimThumbs(){
-  const keys = store.keys().filter(k => k.startsWith('th.'));
-  keys.slice(0, Math.ceil(keys.length / 2)).forEach(k => store.del(k));
+  store.keys().filter(k => k.startsWith('th.')).forEach(k => store.del(k));
 }
 const progressKey = (ep) => 'pg.' + ep.rel;
-function getProgress(ep){ return store.get(progressKey(ep), null); }
+/* Une position abimee (un nombre, un objet sans duree) ne se propage plus
+   dans « Reprendre » ni dans les gouts: rien, ou « vu » si elle le dit. */
+function getProgress(ep){
+  const p = store.get(progressKey(ep), null);
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+  if (!isFinite(p.t) || !isFinite(p.d) || !(p.d > 0) || typeof p.t !== 'number')
+    return p.done === true ? { t: 1, d: 1, done: true, at: isFinite(p.at) ? +p.at : 0 } : null;
+  return p;
+}
 /* Vu a 90 %: ce qui reste, c'est surtout le generique. La position, elle,
    reste ou l'on s'est arrete — un episode vu a 90 % se rouvre a 90 %, pas au
    debut. Et un episode vu le reste: le revoir depuis le debut ne l'efface
@@ -218,11 +236,25 @@ function appliquerTitres(){
   }
 }
 /* ------------------------------------------- spoilers des edits ---- */
-/* Jusqu'ou un edit montre l'histoire, pose dans annoter-edits.html: le chemin
-   de l'edit donne l'episode (chemin sous la serie, Â« saison1/x_5.mp4 Â») ou
-   'aucun'. Relu a chaque ouverture du fil, sans cache: l'autre page ecrit dans
-   la meme table pendant que celle-ci est ouverte. */
-function spoilMap(){ return S.shared ? S.host.spoils : (store.get('spoils', {}) || {}); }
+/* Jusqu'ou un edit montre l'histoire, pose depuis l'ecran « Annoter les
+   edits »: le chemin de l'edit donne l'episode (chemin sous la serie,
+   « saison1/x_5.mp4 »), 'aucun' ou 'suite'. Une autre page peut ecrire la
+   meme table pendant que celle-ci est ouverte: on relit le texte range a
+   chaque appel, mais on ne le reparse que s'il a change — la grille
+   d'annotation et le fil le demandent des centaines de fois d'affilee.
+   Ce qui sort d'ici se lit seulement: pour ecrire, store.get une copie. */
+let spoilBrut = null, spoilLu = {};
+function spoilMap(){
+  if (S.shared) return S.host.spoils;
+  let brut = null;
+  try { brut = localStorage.getItem('ad2.spoils'); } catch(e){}
+  if (brut === null) return store.get('spoils', {}) || {};      // stockage bloque: la memoire
+  if (brut !== spoilBrut){
+    spoilBrut = brut;
+    try { spoilLu = JSON.parse(brut) || {}; } catch(e){ spoilLu = {}; }
+  }
+  return spoilLu;
+}
 function setSpoilsSerie(key, depuisFichier){
   const all = store.get('spoils', {}) || {};
   for (const [court, v] of Object.entries(depuisFichier || {}))
@@ -410,11 +442,13 @@ function renommerSerie(ancien, nouveau){
   let n = 0;
 
   // les cles a prefixe: pg.<chemin>, th.<chemin>, intro.<chemin>, oubli.<serie>...
+  // et fmt.<serie>.<groupe>, la seule ou la serie est suivie d'un point
   for (const k of store.keys()){
     const point = k.indexOf('.');
     if (point < 0) continue;                 // 'seen', 'vol', 'root': rien a voir
     const reste = k.slice(point + 1);
-    if (!vise(reste)) continue;
+    const fmt = k.slice(0, point) === 'fmt' && reste.startsWith(ancien + '.');
+    if (!vise(reste) && !fmt) continue;
     const v = store.get(k, null);
     if (v === null) continue;
     store.del(k);
@@ -444,6 +478,17 @@ function renommerSerie(ancien, nouveau){
   edVusCache = edStatsCache = null;
   return n;
 }
+/* Un autre onglet de la meme bibliotheque vient d'ecrire: les tables gardees
+   en memoire ici seraient perimees jusqu'au rechargement. On les oublie, la
+   prochaine lecture repart du stockage. Pas edstats: ses ecritures sont
+   differees, l'oublier perdrait ce qui n'est pas encore range. */
+addEventListener('storage', (ev) => {
+  if (ev.storageArea && ev.storageArea !== localStorage) return;
+  if (ev.key && !ev.key.startsWith('ad2.')) return;
+  noteCache = epNoteCache = imdbCache = epImdbCache = descCache = titreCache = null;
+  favCache = null;
+  if (!ev.key || ev.key === 'ad2.edvus') edVusCache = null;
+});
 /* Les renommages deja faits avant que la detection ci-dessus existe: le
    fichier d'accompagnement a ete reecrit au nouveau nom entre-temps, il ne
    garde donc plus trace de l'ancien. Cette table se vide une fois passee. */
@@ -492,6 +537,21 @@ function undoForget(){
   saveSidecar(lastForget.key, true);
   lastForget = null;
   return true;
+}
+
+/* ------------------------------------------------- focus des calques --
+ * Un bouton clique a la souris gardait le focus: Espace le rappuyait au lieu
+ * de mettre en pause (« Suivant » enchainait un episode de plus, « Muet »
+ * recoupait le son...). Dans le lecteur, les scans, les documents et le fil,
+ * un clic souris rend donc le focus a la page. Au clavier (detail vaut 0) le
+ * bouton le garde: qui navigue a Tab veut l'actionner. */
+function rendreFocusApresClic(racine){
+  racine.addEventListener('click', (ev) => {
+    if (!ev.detail) return;
+    const b = ev.target.closest('button,input[type=range]');
+    if (!b || !racine.contains(b)) return;
+    setTimeout(() => { if (document.activeElement === b) b.blur(); }, 0);
+  }, true);
 }
 
 /* ---------------------------------------------------------- toast --- */

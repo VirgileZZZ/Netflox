@@ -103,7 +103,7 @@ async function envoyerNote(cible, val){
     if (v) votes[moi] = v; else delete votes[moi];
   };
   poser(val);
-  majNotes();
+  majNotes(cible);
   let ok = false;
   try {
     const r = await fetch('__noter', { method:'POST', headers:{ 'Content-Type':'application/json' },
@@ -113,7 +113,7 @@ async function envoyerNote(cible, val){
   if (ok) return;
   if (table){ if (ancienne) table[id] = ancienne; else delete table[id]; }
   else S.invites[cible] = avant;
-  majNotes();
+  majNotes(cible);
   toast('Note non enregistrée : le partage ne répond pas', 'bad');
 }
 

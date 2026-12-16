@@ -118,7 +118,16 @@ async function rattacherVotes(ancien){
     const r = await fetch('__compte/votes', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                               body: JSON.stringify({ ancien }) });
     const d = await r.json();
-    if (d && d.deplaces) location.reload();      // les notes affichees ont change
+    // les notes affichees ont change: on recharge, une fois par session pour
+    // ces votes-la — un serveur qui repondrait toujours « deplaces » ne fait
+    // plus tourner la page en boucle
+    if (d && d.deplaces){
+      const marque = 'netflox.rattache.' + ancien;
+      let deja = false;
+      try { deja = sessionStorage.getItem(marque) === '1'; sessionStorage.setItem(marque, '1'); } catch(e){ deja = true; }
+      if (!deja) location.reload();
+      else majNotes();
+    }
   } catch(e){}
 }
 function compteAuDemarrage(d){

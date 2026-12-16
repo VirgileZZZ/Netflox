@@ -28,11 +28,16 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 
-function option(nom){
-  const i = process.argv.indexOf(nom);
-  return i > 0 && i + 1 < process.argv.length ? process.argv[i + 1] : null;
+/* « --compte pseudo » comme « --compte=pseudo »: la seconde forme etait
+   ignoree sans un mot. */
+function option(nom, argv){
+  const a = argv || process.argv;
+  const egal = a.find(x => typeof x === 'string' && x.startsWith(nom + '='));
+  if (egal) return egal.slice(nom.length + 1);
+  const i = a.indexOf(nom);
+  return i > 0 && i + 1 < a.length ? a[i + 1] : null;
 }
 
 // RTX Video Super Resolution: Chromium a le code, il faut le lui demander
@@ -118,7 +123,19 @@ async function lireProfil(dossier){
     fs.rmSync(copie, { recursive: true, force: true });
   }
 }
+/* Une copie laissee par un arret brutal pendant la reprise (elle contient
+   le stockage d'autres sites): on la retire au lancement suivant. Seulement
+   les dossiers que cette app cree, a leur prefixe. */
+function nettoyerCopies(){
+  try {
+    for (const nom of fs.readdirSync(os.tmpdir())){
+      if (/^netflox-import-[A-Za-z0-9]{6}$/.test(nom))
+        try { fs.rmSync(path.join(os.tmpdir(), nom), { recursive: true, force: true }); } catch(e){}
+    }
+  } catch(e){}
+}
 async function preparerImport(etat){
+  nettoyerCopies();
   if (etat.importFait || process.argv.includes('--sans-import')) return null;
   let meilleur = null;
   for (const [nom, dossier] of PROFILS){
@@ -142,25 +159,34 @@ function idCompte(pseudo){
 }
 /* Celui qu'on a demande, sinon celui qui est declare comme le compte de
    l'hote — retenu ensuite par son pseudo, pour ne pas changer en route. */
+/* Un --compte qui n'existe pas: on le dit, plutot que de laisser croire
+   qu'on est dessus. Plusieurs comptes declares « hote »: le dernier mis a
+   jour, et non le premier dans l'ordre des empreintes. */
 function trouverCompte(){
   const dossier = path.join(racine, 'comptes');
   const voulu = option('--compte') || etat.compte;
   if (voulu){
     const f = path.join(dossier, idCompte(voulu) + '.json');
-    return fs.existsSync(f) ? f : null;
+    if (fs.existsSync(f)) return f;
+    if (option('--compte'))
+      dialog.showMessageBoxSync({ type: 'warning', title: 'Netflox',
+        message: 'Aucun compte « ' + voulu + ' » dans ' + dossier + '.',
+        detail: 'La progression reste dans les fichiers de chaque série, mais ne suivra pas de compte.' });
+    return null;
   }
   let noms = [];
   try { noms = fs.readdirSync(dossier).filter(n => /^[0-9a-f]{32}\.json$/.test(n)); } catch(e){}
+  let meilleur = null;
   for (const nom of noms){
     try {
       const c = JSON.parse(fs.readFileSync(path.join(dossier, nom), 'utf8'));
-      if (estObjet(c) && c.hote && typeof c.pseudo === 'string'){
-        etat.compte = c.pseudo; ecrireEtat(etat);
-        return path.join(dossier, nom);
-      }
+      if (estObjet(c) && c.hote && typeof c.pseudo === 'string' && (!meilleur || (c.maj || 0) > meilleur.maj))
+        meilleur = { f: path.join(dossier, nom), pseudo: c.pseudo, maj: c.maj || 0 };
     } catch(e){}
   }
-  return null;
+  if (!meilleur) return null;
+  etat.compte = meilleur.pseudo; ecrireEtat(etat);
+  return meilleur.f;
 }
 function lireCompte(){
   const c = JSON.parse(fs.readFileSync(compteFichier, 'utf8'));
@@ -194,6 +220,18 @@ function fusionnerDonnees(serveur, recu){
 /* Relu juste avant d'ecrire: le partage a pu y poser ce qu'on a regarde sur
    le telephone. Illisible: on n'ecrit pas par-dessus. Windows refuse parfois
    un remplacement pendant que le partage lit le fichier: on reessaie. */
+/* Un fichier de compte illisible (tronque, edite a la main): on n'ecrit pas
+   par-dessus, mais on ne se tait plus — la page croyait sauvegarder. */
+let compteAbimeDit = false;
+function compteAbime(e){
+  console.error('Compte illisible, rien ecrit :', compteFichier, e && e.message);
+  if (compteAbimeDit || !fenetre || fenetre.isDestroyed()) return;
+  compteAbimeDit = true;
+  dialog.showMessageBox(fenetre, { type: 'warning', title: 'Netflox',
+    message: 'Le fichier de ton compte est illisible : la progression n\'y est plus enregistrée.',
+    detail: compteFichier + '\n\nElle reste dans les fichiers de chaque série. Une copie saine du compte est dans sauvegardes-auto.' })
+    .catch(() => {});
+}
 async function ecrireCompte(donnees){
   for (let essai = 0; essai < 5; essai++){
     try {
@@ -207,7 +245,7 @@ async function ecrireCompte(donnees){
       compteVu = fs.statSync(compteFichier).mtimeMs;
       return;
     } catch(e){
-      if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) return;
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code)){ compteAbime(e); return; }
       await new Promise(r => setTimeout(r, 200));
     }
   }
@@ -235,10 +273,15 @@ function creerFenetre(){
   fenetre.once('ready-to-show', () => fenetre.show());
 
   const wc = fenetre.webContents;
-  // un lien vers le web (IMDb...) part dans le navigateur; un document local s'ouvre ici
+  /* Un lien vers le web (IMDb...) part dans le navigateur. Un document de
+     la bibliotheque (un fichier sous le dossier de Netflox, ou le blob que la
+     page en a fait) s'ouvre ici, dans une fenetre isolee. Le reste: rien. */
   wc.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)){ shell.openExternal(url); return { action: 'deny' }; }
-    return { action: 'allow', overrideBrowserWindowOptions: { backgroundColor: '#08080c', autoHideMenuBar: true } };
+    if (!sousLaRacine(url) && !/^blob:file:/i.test(url)) return { action: 'deny' };
+    return { action: 'allow', overrideBrowserWindowOptions: {
+      backgroundColor: '#08080c', autoHideMenuBar: true,
+      webPreferences: { contextIsolation: true, sandbox: true, plugins: true } } };
   });
   wc.on('will-navigate', (ev, url) => {
     if (/^https?:/i.test(url)){ ev.preventDefault(); shell.openExternal(url); }
@@ -266,6 +309,15 @@ function creerFenetre(){
   });
 
   fenetre.loadURL(pathToFileURL(path.join(racine, 'index.html')).href);
+}
+
+function sousLaRacine(url){
+  if (!/^file:/i.test(url)) return false;
+  try {
+    const p = path.resolve(fileURLToPath(url.split('#')[0]));
+    const rel = path.relative(racine, p);
+    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+  } catch(e){ return false; }
 }
 
 function retenirFenetre(){
@@ -343,10 +395,17 @@ ipcMain.on('netflox:import-fait', (ev, n) => {
 if (!app.requestSingleInstanceLock()){
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  /* Relancee avec d'autres options (--compte, --racine...): elles ne
+     s'appliquent pas a la fenetre deja ouverte, et on le dit. */
+  app.on('second-instance', (ev, argv) => {
     if (!fenetre) return;
     if (fenetre.isMinimized()) fenetre.restore();
     fenetre.focus();
+    const autres = ['--compte', '--racine', '--donnees'].filter(o => option(o, argv) !== null && option(o, argv) !== option(o));
+    if (autres.length)
+      dialog.showMessageBox(fenetre, { type: 'info', title: 'Netflox',
+        message: 'Netflox est déjà ouvert.',
+        detail: 'Ferme-le, puis relance-le pour appliquer ' + autres.join(', ') + '.' }).catch(() => {});
   });
   app.whenReady().then(async () => {
     nativeTheme.themeSource = 'dark';                 // barre de titre sombre, comme la page
@@ -358,10 +417,20 @@ if (!app.requestSingleInstanceLock()){
       return app.quit();
     }
     if (!option('--racine') && etat.racine !== racine){ etat.racine = racine; ecrireEtat(etat); }
-    // une app locale: elle n'ouvre que ses fichiers, on lui accorde ce qu'elle demande
-    // (le dossier en lecture-ecriture surtout); rien du web n'est jamais charge ici
-    session.defaultSession.setPermissionRequestHandler((wc, perm, ok, details) =>
-      ok(/^(file:|blob:)/i.test((details && details.requestingUrl) || wc.getURL())));
+    /* Une app locale: ses pages recoivent ce qu'elles utilisent — le dossier
+       en lecture-ecriture, le plein ecran, la copie d'une commande, l'ecran
+       qui reste allume pendant un episode — et rien d'autre: ni camera, ni
+       micro, ni position. Les scripts de js/ changent sans rebuild de l'app;
+       ce qu'ils n'ont pas besoin d'avoir, ils ne l'ont pas. Un refus est
+       note dans la console, pour qu'un besoin nouveau se voie. */
+    const PERMIS = new Set(['fileSystem', 'fullscreen', 'automatic-fullscreen', 'clipboard-sanitized-write',
+                            'screen-wake-lock', 'persistent-storage', 'pointerLock']);
+    session.defaultSession.setPermissionRequestHandler((wc, perm, ok, details) => {
+      const local = /^(file:|blob:)/i.test((details && details.requestingUrl) || wc.getURL());
+      const oui = local && PERMIS.has(perm);
+      if (!oui) console.warn('Permission refusee :', perm);
+      ok(oui);
+    });
     aImporter = await preparerImport(etat);
     compteFichier = trouverCompte();
     creerFenetre();

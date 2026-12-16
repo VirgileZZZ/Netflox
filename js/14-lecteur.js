@@ -40,11 +40,12 @@ function numeroter(liste){
   });
 }
 
-let altRevoke = null, altLang = null, altT = null, subUrls = [];
+let altRevoke = null, altLang = null, altT = null, subUrls = [], altN = 0;
 /** L'element qui porte reellement le son: la piste a cote si elle joue. */
 function sortie(){ return altLang ? A : V; }
 
 function altStop(){
+  altN++;                                 // un choix encore en chargement ne demarrera pas
   if (altT){ clearInterval(altT); altT = null; }
   try { A.pause(); } catch(e){}
   A.removeAttribute('src');
@@ -64,14 +65,22 @@ async function altChoisir(cote){
   const vol = sortie().volume, muet = sortie().muted;
   altStop();
   if (cote){
+    const n = altN;
     const s = await srcOf(cote);
+    if (n !== altN){ if (s && s.revoke) s.revoke(); return; }   // autre choix entre-temps
     if (!s) return toast('Piste audio introuvable', 'bad');
     altRevoke = s.revoke; altLang = cote.lang;
     A.src = s.url; A.load();
     A.playbackRate = V.playbackRate;
     V.muted = true;                       // la video ne fournit plus que l'image
-    altCaler(true);
-    if (!V.paused) A.play().catch(() => {});
+    /* Caler et lancer une fois la duree connue: avant, le calage tombait
+       dans le vide et l'on entendait jusqu'a une seconde de decalage. */
+    const partir = () => {
+      if (n !== altN) return;
+      altCaler(true);
+      if (!V.paused) A.play().catch(() => {});
+    };
+    if (A.readyState >= 1) partir(); else A.addEventListener('loadedmetadata', partir, { once:true });
     altT = setInterval(() => altCaler(false), 1000);
   }
   sortie().volume = vol;
@@ -281,10 +290,23 @@ async function poserSousTitres(ep){
     if (/^fr/i.test(c.lang) && taille > poids){ francais = c.lang; poids = taille; }
     const t = document.createElement('track');
     t.kind = 'subtitles'; t.label = label; t.srclang = c.lang; t.src = url;
+    // un .vtt abime ou introuvable ne disait rien: on le dit, s'il est allume
+    t.addEventListener('error', () => {
+      console.warn('Sous-titres illisibles :', c.rel || label);
+      if (S.current === ep && stVoulue === c.lang) osd('Sous-titres « ' + label + ' » illisibles');
+    }, { once:true });
     V.appendChild(t);
     nb++;
   }
   if (retenue === null) stVoulue = francais;
+  /* La langue retenue manque a cet episode: une piste de la meme langue
+     (« en2 » pour « en »), sinon le francais — plutot que rien. Le choix
+     retenu ne change pas: l'episode suivant le retrouve s'il l'a. */
+  else if (retenue){
+    const langs = (ep.subs || []).map(c => c.lang);
+    if (!langs.includes(retenue))
+      stVoulue = langs.find(l => String(l).slice(0, 2) === String(retenue).slice(0, 2)) || francais || '';
+  }
   stFrancais = francais;
   $('#pSubs').hidden = !nb;
   appliquerSousTitres();
@@ -302,7 +324,15 @@ let hideT, saveT, nextT, nextCount = 0;
    « episode suivant » le lancent toujours. Oublie a l'ouverture d'un episode. */
 let suiteRefusee = false;
 
+/* Chaque ouverture prend un numero; apres chaque attente, celle qui n'est
+   plus la derniere s'arrete sans rien poser. Deux ouvertures rapprochees (N
+   maintenu, double clic) ou une fermeture pendant le chargement laissaient
+   sinon la video d'un episode sous le nom d'un autre — et la progression
+   allait a la mauvaise cle. closePlayer prend un numero aussi. */
+let ouverturePlayer = 0;
 async function openPlayer(ep){
+  const jeton = ++ouverturePlayer;
+  const perime = () => jeton !== ouverturePlayer;
   const a = S.byKey.get(ep.anime);
   S.current = ep;
   majSessionMedia(ep);
@@ -325,12 +355,14 @@ async function openPlayer(ep){
   $('#pAudio').hidden = !(ep.auds && ep.auds.length);
   $('#pAudio').classList.remove('marque');
   await poserSousTitres(ep);
+  if (perime()) return;
   const src = await srcOf(ep);
+  if (perime()){ if (src && src.revoke) src.revoke(); return; }
   if (!src) return playerError('Fichier introuvable', 'Le fichier a peut-être été déplacé. Relance un scan du dossier.');
   S.srcUrl = src.url;
   S.srcRevoke = src.revoke;
 
-  if (ep.play === 'ts'){ await playTS(src.url, ep); }
+  if (ep.play === 'ts'){ await playTS(src.url, ep); if (perime()) return; }
   else {
     const direct = urlDirecte(ep);
     S.replier = direct ? src.url : null;
@@ -376,6 +408,7 @@ function cleanupSource(){
 }
 
 function closePlayer(){
+  ouverturePlayer++;                    // une ouverture encore en route ne posera rien
   finirEpisode(false);
 
   flushProgress();
@@ -393,24 +426,37 @@ const TS_SRC = [
   'https://cdn.jsdelivr.net/npm/mpegts.js@1.8.0/dist/mpegts.js',
   'https://unpkg.com/mpegts.js@1.8.0/dist/mpegts.js'
 ];
-function loadScript(src){
+/* assets/mpegts.js est dans le depot (1.8.0, licence Apache 2.0 a cote):
+   le lecteur n'a plus besoin d'internet pour un .ts. Les CDN restent en
+   repli. Une source qui ne repond pas en 15 s passe la main a la suivante,
+   au lieu de laisser le sablier tourner. */
+function loadScript(src, delai){
   return new Promise((res, rej) => {
     const s = document.createElement('script');
+    const t = setTimeout(() => { s.remove(); rej(new Error('délai : ' + src)); }, delai || 15000);
     s.src = src; s.async = true;
-    s.onload = () => res(true); s.onerror = () => rej(new Error(src));
+    s.onload = () => { clearTimeout(t); res(true); };
+    s.onerror = () => { clearTimeout(t); rej(new Error(src)); };
     document.head.appendChild(s);
   });
 }
-async function ensureTS(){
-  if (S.tsReady !== null) return S.tsReady;
-  for (const src of TS_SRC){
-    try {
-      await loadScript(src);
-      if (window.mpegts && window.mpegts.isSupported()){ S.tsReady = true; return true; }
-    } catch(e){ /* source suivante */ }
-  }
-  S.tsReady = false;
-  return false;
+/* Un seul chargement a la fois; un echec n'est pas definitif: la prochaine
+   ouverture d'un .ts reessaie (le reseau a pu revenir). */
+let tsCharge = null;
+function ensureTS(){
+  if (S.tsReady === true) return Promise.resolve(true);
+  if (!tsCharge) tsCharge = (async () => {
+    for (const src of TS_SRC){
+      try {
+        await loadScript(src);
+        if (window.mpegts && window.mpegts.isSupported()){ S.tsReady = true; return true; }
+      } catch(e){ /* source suivante */ }
+    }
+    S.tsReady = false;
+    tsCharge = null;
+    return false;
+  })();
+  return tsCharge;
 }
 async function playTS(url, ep){
   $('#pErr').hidden = false;
@@ -425,21 +471,26 @@ async function playTS(url, ep){
       { enableWorker:false, lazyLoad:false, autoCleanupSourceBuffer:true, fixAudioTimestampGap:true }
     );
     S.tsPlayer = player;
-    player.on(window.mpegts.Events.ERROR, () => tsFallback(ep));
+    player.on(window.mpegts.Events.ERROR, () => tsFallback(ep, true));
     player.attachMediaElement(V);
     player.load();
     $('#pErr').hidden = true;
   } catch(e){
-    tsFallback(ep);
+    tsFallback(ep, true);
   }
 }
-function tsFallback(ep){
+/* `decode`: le decodeur est la mais ce fichier lui resiste — ce n'est pas
+   une affaire de connexion. */
+function tsFallback(ep, decode){
+  if (S.current !== ep || P.hidden) return;
   const name = ep.rel.split('/').pop();
   const cmd = 'ffmpeg -i "' + ep.rel + '" -c copy "' + baseOf(name) + '.mp4"';
   $('#pErr').hidden = false;
   $('#pErrBox').innerHTML =
     '<h3>Ce .ts ne peut pas être lu ici</h3>' +
-    '<p>Le MPEG-TS n\'est pas décodé nativement par les navigateurs, et le décodeur d\'appoint n\'a pas pu être chargé (pas de connexion ?).<br>' +
+    (decode
+      ? '<p>Le décodeur d\'appoint n\'arrive pas à lire ce fichier.<br>'
+      : '<p>Le MPEG-TS n\'est pas décodé nativement par les navigateurs, et le décodeur d\'appoint n\'a pas pu être chargé.<br>') +
     'Convertis-le en .mp4 — c\'est une simple recopie, sans perte de qualité ni ré-encodage :</p>' +
     '<div class="cmd"><code>' + esc(cmd) + '</code><button class="btn btn-ghost" id="cpCmd">Copier</button></div>' +
     '<p style="font-size:.85rem">Il se lit aussi tel quel dans VLC ou MPV.</p>' +
@@ -652,6 +703,7 @@ if ('mediaSession' in navigator){
     try { ms.setPositionState({ duration: V.duration, playbackRate: V.playbackRate || 1, position: Math.min(V.currentTime, V.duration) }); } catch(e){}
   });
 }
+rendreFocusApresClic(P);
 $('#pClose').addEventListener('click', closePlayer);
 $('#pPlay').addEventListener('click', () => V.paused ? V.play() : V.pause());
 $('#pBig').addEventListener('click', () => V.play());
@@ -699,8 +751,12 @@ function vitesseDe(sens){
   if (n) choisirVitesse(n); else osd('Vitesse ' + (r + '').replace('.',',') + '×');
 }
 
+/* Duree inconnue (NaN, metadonnees pas encore la) ou infinie (flux .ts en
+   cours d'analyse): on saute sans borne haute plutot que de retomber a 0. */
 function skip(d){
-  V.currentTime = Math.max(0, Math.min((V.duration || 0), V.currentTime + d));
+  const fin = isFinite(V.duration) && V.duration > 0 ? V.duration : Infinity;
+  const cible = Math.max(0, Math.min(fin, V.currentTime + d));
+  if (isFinite(cible)) V.currentTime = cible;
   const fb = $(d < 0 ? '#fbBack' : '#fbFwd');
   fb.classList.add('on');
   setTimeout(() => fb.classList.remove('on'), 420);
@@ -759,9 +815,19 @@ V.addEventListener('error', () => {
     S.srcUrl = u; V.src = u; V.load();
     return;
   }
-  if (S.current.play === 'ts' && !S.tsPlayer) return;
+  // un .ts: mpegts signale deja l'erreur (tsFallback), un seul message suffit
+  if (S.current.play === 'ts'){ if (S.tsPlayer) tsFallback(S.current, true); return; }
+  /* .mkv: souvent lisible, pas toujours. .avi/.flv: jamais par un
+     navigateur. On dit lequel des deux, et quoi faire. */
+  const mode = S.current.play;
   playerError('Lecture impossible',
-    'Le navigateur n\'arrive pas à décoder « ' + S.current.name + ' ». Le codec du fichier n\'est probablement pas supporté.');
+    mode === 'no'
+      ? 'Les navigateurs ne lisent pas les .' + extOf(S.current.name) + '. Convertis « ' + S.current.name +
+        ' » en .mp4 (ffmpeg, HandBrake), ou ouvre-le dans VLC ou MPV.'
+      : mode === 'maybe'
+      ? 'Ce .mkv contient un codec que le navigateur ne sait pas décoder (souvent l\'audio : DTS, TrueHD, FLAC). ' +
+        'Une recopie en .mp4 avec l\'audio en AAC le rend lisible ; VLC ou MPV le lisent tel quel.'
+      : 'Le navigateur n\'arrive pas à décoder « ' + S.current.name + ' ». Le codec du fichier n\'est probablement pas supporté.');
 });
 function saveNow(){
   if (S.current && V.duration) setProgress(S.current, V.currentTime, V.duration);
@@ -815,8 +881,13 @@ function pumpPeek(){
   const v = peekVideo();
   if (!v.duration){                      // pas encore prêt: on retentera au chargement
     peekWant = t;
-    v.addEventListener('loadeddata', pumpPeek, { once:true });
-    v.addEventListener('error', () => { peekWant = null; }, { once:true });
+    // une seule paire d'ecouteurs par video: pointermove rappelle ici
+    // jusqu'a soixante fois par seconde
+    if (!v.dataset.attend){
+      v.dataset.attend = '1';
+      v.addEventListener('loadeddata', () => { delete v.dataset.attend; pumpPeek(); }, { once:true });
+      v.addEventListener('error', () => { delete v.dataset.attend; peekWant = null; }, { once:true });
+    }
     return;
   }
   peekWant = null;
@@ -1073,7 +1144,7 @@ function showNext(){
   $('#nName').textContent = (a ? a.title + ' · ' : '') + titreEpisode(n);
   $('#nImg').parentNode.classList.toggle('spoil', !!classeSpoil(n));
 
-  const th = store.get('th.' + n.rel, null);
+  const th = vignetteConnue(n.rel);
   if (th){ $('#nImg').src = th; $('#nImg').style.display = ''; }
   else   { $('#nImg').removeAttribute('src'); $('#nImg').style.display = 'none'; }
   nextCount = 10;
@@ -1159,7 +1230,7 @@ addEventListener('keydown', (ev) => {
   else if (ev.key === '?'){ const m = $('#pAide'), ouvert = m.hidden; MENUS.forEach(x => { $(x).hidden = true; }); m.hidden = !ouvert; }
   else if (k === 'n'){ playNext(true); }
   else if (k === 'escape'){ if (document.fullscreenElement) document.exitFullscreen().catch(()=>{}); else closePlayer(); }
-  else if (k >= '0' && k <= '9'){ if (V.duration) V.currentTime = V.duration * (parseInt(k,10) / 10); }
+  else if (k >= '0' && k <= '9'){ if (isFinite(V.duration) && V.duration > 0) V.currentTime = V.duration * (parseInt(k,10) / 10); }
   poke();
 });
 addEventListener('beforeunload', () => { saveNow(); flushProgress(); edDwellFin(); edStatsEcrire(); });

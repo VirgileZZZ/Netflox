@@ -1,13 +1,15 @@
 /* 17-reglages.js
  *
  * Les parametres: un bouton en haut a droite, un panneau, des interrupteurs.
- * Pour commencer, l'anti-spoiler de la page d'une serie — desactive par
- * defaut, chacun l'allume s'il veut:
+ * D'abord l'anti-spoiler de la page d'une serie — actif par defaut (voir
+ * REGLAGES_DEFAUT), chacun l'eteint s'il veut:
  *   - flouter legerement les miniatures des episodes pas encore vus: on
  *     devine l'image sans la comprendre;
  *   - cacher leurs titres: « Episode 5 » au lieu de ce qu'il raconte.
  * « Pas encore vu »: apres le dernier episode vu de la serie, et pas entame.
  * Les reglages suivent le compte (cle « reglages »).
+ * Puis, pour l'hote seul, l'administration: annoter les edits, gerer les
+ * comptes des invites.
  *
  * Charge par index.html, dans l'ordre. Script classique et non module:
  * une page ouverte en file:// ne peut pas charger de module — le navigateur
@@ -26,8 +28,17 @@ const REGLAGES = [
 /* Par defaut: miniatures floutees et titres caches — une image ou un titre
    d'episode spoile vite. Un reglage jamais touche suit ce defaut. */
 const REGLAGES_DEFAUT = { flouMiniatures: true, cacherTitres: true };
+/* Lu a chaque miniature d'un rendu: on garde la table tant que le texte
+   range n'a pas change (le compte peut la remplacer depuis un autre appareil). */
+let reglagesBrut = null, reglagesLus = {};
 function reglage(k){
-  const r = store.get('reglages', {}) || {};
+  let brut = null;
+  try { brut = localStorage.getItem('ad2.reglages'); } catch(e){}
+  if (brut === null || brut !== reglagesBrut){
+    reglagesBrut = brut;
+    reglagesLus = store.get('reglages', {}) || {};
+  }
+  const r = reglagesLus;
   return typeof r[k] === 'boolean' ? r[k] : !!REGLAGES_DEFAUT[k];
 }
 
@@ -70,6 +81,24 @@ function remplirReglages(){
     REGLAGES.map(r =>
       '<label class="rg-ligne"><span><b>' + esc(r.titre) + '</b><small>' + esc(r.aide) + '</small></span>' +
       '<input type="checkbox" class="rg-switch" data-reglage="' + r.cle + '"' + (reglage(r.cle) ? ' checked' : '') + '></label>').join('') +
+    '</div>' + blocAdmin();
+}
+/* L'hote — celui qui a ouvert le dossier, ou sa machine et son compte sur un
+   lien de partage — range sa bibliotheque d'ici. Les invites ne voient rien. */
+function blocAdmin(){
+  if (typeof peutReperer !== 'function' || !peutReperer() || !S.animes.length) return '';
+  const edits = typeof peutAnnoter === 'function' && peutAnnoter();
+  const reste = edits ? annRestant() : 0;
+  // la gestion des comptes vit chez le serveur de partage, depuis sa machine
+  const comptes = typeof COMPTE !== 'undefined' && COMPTE.machine && /^https?:$/.test(location.protocol);
+  if (!edits && !comptes) return '';
+  return '<div class="rg-groupe"><div class="rg-titre">Administration</div>' +
+    (edits ? '<button type="button" class="rg-ligne rg-admin" data-admin="annoter"><span><b>Annoter les edits</b><small>' +
+      (reste ? fmtCount(reste, 'edit attend', 'edits attendent') + ' : jusqu’à quel épisode chacun montre l’histoire.'
+             : 'Tous sont annotés. Corrige ou revois ce que montre chacun.') +
+      '</small></span><span class="rg-fleche" aria-hidden="true">→</span></button>' : '') +
+    (comptes ? '<a class="rg-ligne rg-admin" href="comptes.html" target="_blank" rel="noopener"><span><b>Gérer les comptes</b>' +
+      '<small>Ceux de tes potes : mot de passe oublié, pseudo, suppression.</small></span><span class="rg-fleche" aria-hidden="true">↗</span></a>' : '') +
     '</div>';
 }
 function ouvrirReglages(){ remplirReglages(); $('#reglagesPanel').hidden = false; if (typeof fermerCompte === 'function') fermerCompte(); }
@@ -78,6 +107,9 @@ $('#btnReglages').innerHTML = ICO_REGLAGES + '<span class="tip">Paramètres</spa
 $('#btnReglages').addEventListener('click', (ev) => {
   ev.stopPropagation();
   if ($('#reglagesPanel').hidden) ouvrirReglages(); else fermerReglages();
+});
+$('#reglagesPanel').addEventListener('click', (ev) => {
+  if (ev.target.closest('[data-admin="annoter"]')){ fermerReglages(); ouvrirAnnoter(); }
 });
 $('#reglagesPanel').addEventListener('change', (ev) => {
   const c = ev.target.closest('[data-reglage]');
