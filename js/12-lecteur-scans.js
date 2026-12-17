@@ -173,8 +173,8 @@ async function renderScan(){
           continue;
         }
         delete slot.dataset.loin;
-        svPage = i;
-        paintScanCount();
+        // la page courante vient du defilement (pageSousLaVue): l'observateur
+        // voit aussi celles qu'il prepare, 900 px plus bas
         if (slot.querySelector('img')) continue;
         const url = await pageUrl(page);
         if (!url || !slot.isConnected) continue;
@@ -303,10 +303,14 @@ $('#svRange').addEventListener('input', async (ev) => {
     paintScanCount();
   } else await renderScan();
 });
-$('#svMode').addEventListener('click', async () => {
+/** Page par page <-> défilement: le bouton, et le clic droit sur la page.
+    Le zoom ne suit pas: une page a 200 % donnerait un défilement a 200 %. */
+async function basculerModeScan(){
   store.set('svMode', scanMode() === 'page' ? 'scroll' : 'page');
+  svZoom = 1; svOx = svOy = 0;
   paintScanMode(); await renderScan(); svPoke();
-});
+}
+$('#svMode').addEventListener('click', basculerModeScan);
 $('#svFit').addEventListener('click', () => {
   store.set('svFit', scanFit() === 'height' ? 'width' : 'height');
   paintScanMode(); svPoke();
@@ -318,10 +322,24 @@ $('#svDir').addEventListener('click', () => {
   svPoke();
 });
 SV.addEventListener('mousemove', svPoke);
+/** En défilement, la page qu'on lit: celle qui passe au tiers haut de l'écran. */
+function pageSousLaVue(){
+  const r = $('#svStage').getBoundingClientRect(), y = r.top + r.height / 3;
+  for (const slot of $$('#svStage .sv-slot')){
+    const b = slot.getBoundingClientRect();
+    if (b.top <= y && b.bottom > y) return +slot.dataset.i;
+  }
+  return -1;
+}
 // la position une fois le defilement pose, pas a chaque pixel
-let svSaveT = 0;
+let svSaveT = 0, svVueRaf = 0;
 $('#svStage').addEventListener('scroll', () => {
   svPoke();
+  if (scanMode() === 'scroll' && !svVueRaf) svVueRaf = requestAnimationFrame(() => {
+    svVueRaf = 0;
+    const i = pageSousLaVue();
+    if (i >= 0 && i !== svPage){ svPage = i; paintScanCount(); }
+  });
   clearTimeout(svSaveT);
   svSaveT = setTimeout(saveScanPos, 300);
 }, { passive:true });
@@ -367,6 +385,16 @@ const svEndDrag = (ev) => {
   svPoke();
 };
 $('#svStage').addEventListener('pointerup', svEndDrag);
+/* Clic droit sur la page: le mode défilement, et un autre clic droit revient
+   page par page. Au doigt, un appui long envoie aussi un clic droit: lui ne
+   bascule rien. */
+let svPointeur = 'mouse';
+$('#svStage').addEventListener('pointerdown', (ev) => { svPointeur = ev.pointerType; }, true);
+$('#svStage').addEventListener('contextmenu', (ev) => {
+  if ((ev.pointerType || svPointeur) === 'touch' || ev.target.closest('.sv-endbox')) return;
+  ev.preventDefault();
+  basculerModeScan().then(() => toast(scanMode() === 'scroll' ? 'Mode défilement' : 'Page par page'));
+});
 $('#svStage').addEventListener('pointercancel', () => { svDrag = null; SV.classList.remove('dragging'); });
 $('#svStage').addEventListener('dblclick', (ev) => { ev.preventDefault(); resetZoom(); });
 

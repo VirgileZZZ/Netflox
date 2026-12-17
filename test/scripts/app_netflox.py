@@ -34,6 +34,8 @@ from playwright.sync_api import sync_playwright
 PROJET = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 APP = os.path.join(PROJET, "app")
 EXE = os.path.join(APP, "target", "debug" if "--debug" in sys.argv else "release", "Netflox.exe")
+# --exe=<chemin>: un autre exe (celui que cargo n'a pas pu poser, l'app etant ouverte)
+EXE = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--exe=")), EXE)
 OUT = os.path.join(PROJET, "test", "app"); os.makedirs(OUT, exist_ok=True)
 PORT = 9334
 ok = True
@@ -205,6 +207,32 @@ try:
               json.load(open(os.path.join(DONNEES, "netflox.json"), encoding="utf-8"))["reprise"]["cles"] == 2)
       pg.wait_for_timeout(800)
       pg.screenshot(path=os.path.join(OUT, "1-bibliotheque.png"))
+
+      # 2b. le clic droit: le menu de WebView2 reduit a l'edition (en essai,
+      # l'app note ce qu'il garde dans menu.txt sans jamais le montrer), et
+      # les clics droits de la page (un episode) passent avant lui
+      MENU = os.path.join(DONNEES, "menu.txt")
+      def clic_droit(x, y):
+          avant = open(MENU, encoding="utf-8").read().splitlines() if os.path.exists(MENU) else []
+          pg.mouse.click(x, y, button="right"); pg.wait_for_timeout(600)
+          apres = open(MENU, encoding="utf-8").read().splitlines() if os.path.exists(MENU) else []
+          return apres[len(avant):]
+      pg.evaluate("""() => { const i = document.createElement('input'); i.id = 'essaiMenu'; i.value = 'bonjour';
+          i.style.cssText = 'position:fixed;left:20px;top:20px;width:200px;height:30px;z-index:99999';
+          document.body.appendChild(i); i.focus(); i.select(); }""")
+      menu = clic_droit(60, 35)
+      noms = menu[0].split(",") if menu else []
+      verifie("clic droit sur du texte: couper, copier, coller", {"cut", "copy", "paste"} <= set(noms), menu)
+      verifie("sans les entrees de navigateur", not set(noms) & {"back", "forward", "reload", "print", "saveAs", "inspectElement", "createQrCode"}, noms)
+      pg.evaluate("() => { document.getElementById('essaiMenu').remove(); S.view = 'anime'; S.animeKey = 'serie-test'; render(); scrollTo(0, 0); }")
+      pg.wait_for_timeout(400)
+      menu = clic_droit(5, pg.viewport_size["height"] - 5 if pg.viewport_size else 600)
+      verifie("clic droit dans le vide: pas de menu", menu == [""], menu)
+      r = pg.evaluate("() => { const e = document.querySelector('.ep[data-play]'); e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+      menu = clic_droit(*r)
+      ctx = pg.evaluate("() => !CTX.hidden && CTX.textContent.includes('Marquer')")
+      verifie("clic droit sur un episode: le menu de la page, pas celui de WebView2", ctx and menu == [], [ctx, menu])
+      pg.keyboard.press("Escape"); pg.evaluate("() => { S.view = 'home'; render(); }")
 
       # 3. un episode: il se lit, avec ses sous-titres
       pg.evaluate("() => openPlayer(S.animes[0].episodes[1])")

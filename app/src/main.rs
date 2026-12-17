@@ -46,11 +46,15 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Fullscreen, Icon, Theme, Window, WindowBuilder};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2_11, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+};
 use webview2_com::{
     take_pwstr, CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    WebMessageReceivedEventHandler,
+    ContextMenuRequestedEventHandler, WebMessageReceivedEventHandler,
 };
-use windows::core::{w, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -156,6 +160,61 @@ fn trouver_racine(argv: &[String], etat: &Etat) -> Option<PathBuf> {
         .set_title("Où est Netflox ? (le dossier qui contient index.html)")
         .pick_folder()
         .filter(|d| est_racine(d))
+}
+
+/// Les entrees du menu du clic droit qui restent; les autres, et les
+/// separateurs en trop, sont retires. Rend les noms gardes.
+const MENU_GARDE: &[&str] = &[
+    "cut", "copy", "paste", "pasteAndMatchStyle", "selectAll", "undo", "redo", "emoji", "spellCheck",
+    "copyImage", "copyLinkLocation",
+];
+unsafe fn reduire_menu(args: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows::core::Result<Vec<String>> {
+    let items = args.MenuItems()?;
+    let mut n = 0u32;
+    items.Count(&mut n)?;
+    for i in (0..n).rev() {
+        let item = items.GetValueAtIndex(i)?;
+        let mut nom = PWSTR::null();
+        item.Name(&mut nom)?;
+        let mut genre = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
+        item.Kind(&mut genre)?;
+        if genre != COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR && !MENU_GARDE.contains(&take_pwstr(nom).as_str()) {
+            items.RemoveValueAtIndex(i)?;
+        }
+    }
+    // les separateurs: jamais au bord, jamais deux de suite
+    let mut gardees = Vec::new();
+    let mut precedent_separe = true;
+    items.Count(&mut n)?;
+    let mut i = 0;
+    while i < n {
+        let item = items.GetValueAtIndex(i)?;
+        let mut genre = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
+        item.Kind(&mut genre)?;
+        let separe = genre == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR;
+        if separe && (precedent_separe || i + 1 == n) {
+            items.RemoveValueAtIndex(i)?;
+            n -= 1;
+            continue;
+        }
+        if !separe {
+            let mut nom = PWSTR::null();
+            item.Name(&mut nom)?;
+            gardees.push(take_pwstr(nom));
+        }
+        precedent_separe = separe;
+        i += 1;
+    }
+    // un separateur reste au bout si l'entree d'apres a ete retiree
+    if n > 0 {
+        let item = items.GetValueAtIndex(n - 1)?;
+        let mut genre = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
+        item.Kind(&mut genre)?;
+        if genre == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR {
+            items.RemoveValueAtIndex(n - 1)?;
+        }
+    }
+    Ok(gardees)
 }
 
 /// file:///F:/SERIES/index.html, chaque caractere hors du commun encode.
@@ -602,7 +661,6 @@ fn main() {
         })
         .with_additional_browser_args(arguments)
         .with_browser_accelerator_keys(false)
-        .with_default_context_menus(false)
         .with_theme(wry::Theme::Dark)
         .build(&window)
         .expect("page");
@@ -633,6 +691,34 @@ fn main() {
             })),
             &mut jeton,
         );
+        /* Le clic droit: le menu de WebView2, reduit a ce qui sert dans une
+           app (couper, copier, coller, copier une image ou un lien). Ses
+           entrees de navigateur (precedent, actualiser, imprimer, inspecter...)
+           n'y ont pas leur place: elles ont leurs touches. La ou il ne reste
+           rien, pas de menu. La page garde ses propres clics droits (un
+           episode, les scans): ceux-la n'arrivent jamais ici. */
+        if let Ok(coeur11) = coeur.cast::<ICoreWebView2_11>() {
+            let trace = essai.then(|| donnees.join("menu.txt"));
+            let _ = coeur11.add_ContextMenuRequested(
+                &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let gardees = reduire_menu(&args)?;
+                    if let Some(f) = &trace {
+                        /* En essai, le menu n'est jamais montre: hors de l'ecran,
+                           Windows le ramenerait sur celui de l'utilisateur. */
+                        let mut ligne = gardees.join(",");
+                        ligne.push('\n');
+                        let _ = fs::OpenOptions::new().create(true).append(true).open(f)
+                            .and_then(|mut f| std::io::Write::write_all(&mut f, ligne.as_bytes()));
+                        args.SetHandled(true)?;
+                    } else if gardees.is_empty() {
+                        args.SetHandled(true)?;
+                    }
+                    Ok(())
+                })),
+                &mut jeton,
+            );
+        }
         // une video en plein ecran: la fenetre aussi, comme dans le navigateur
         let proxy_plein = proxy.clone();
         let _ = coeur.add_ContainsFullScreenElementChanged(

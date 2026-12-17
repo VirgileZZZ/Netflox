@@ -104,6 +104,27 @@ try:
             pg.mouse.move(640, 400); pg.mouse.wheel(0, 300); pg.wait_for_timeout(500)
             e = pg.evaluate("() => ({ page: svPage, zoom: svZoom, haut: document.getElementById('svStage').scrollTop })")
             verifie("ajustee a la largeur: la molette defile dans la page", e["page"] == 3 and e["zoom"] == 1 and e["haut"] > 100, e)
+        # 7. le clic droit sur la page: le defilement, puis retour page par page
+        if nom == "PC":
+            pg.keyboard.press("0"); pg.wait_for_timeout(300)
+            r = image(pg); pg.mouse.click(r["x"] + r["w"] / 2, r["y"] + r["h"] / 2); pg.wait_for_timeout(300)   # zoomee avant
+            p0 = pg.evaluate("() => svPage")
+            r = image(pg); pg.mouse.click(r["x"] + r["w"] / 2, r["y"] + r["h"] / 2, button="right"); pg.wait_for_timeout(700)
+            e = pg.evaluate("() => ({ mode: scanMode(), page: svPage, zoom: svZoom, bouton: document.getElementById('svMode').textContent, toast: document.body.innerText.includes('Mode défilement') })")
+            verifie("clic droit: le mode defilement, a la meme page, sans le zoom", e["mode"] == "scroll" and e["page"] == p0 and e["zoom"] == 1 and e["bouton"] == "Défilement", e)
+            verifie("un message le dit", e["toast"], e)
+            # en defilement, le compteur suit la page lue, pas celle chargee en avance plus bas
+            pg.evaluate("() => { const s = document.getElementById('svStage'); s.scrollTop = s.querySelector('[data-i=\"1\"]').offsetTop; }")
+            pg.wait_for_timeout(600)
+            verifie("defilement: le compteur suit la page lue", pg.evaluate("() => [svPage, document.getElementById('svCount').textContent]") == [1, "2 / 5"],
+                    pg.evaluate("() => [svPage, document.getElementById('svCount').textContent]"))
+            pg.mouse.click(640, 400, button="right"); pg.wait_for_timeout(700)
+            e = pg.evaluate("() => ({ mode: scanMode(), page: svPage, zoom: svZoom })")
+            verifie("un autre clic droit: page par page, a la page lue", e["mode"] == "page" and e["page"] == 1 and e["zoom"] == 1, e)
+        else:
+            e = pg.evaluate("""() => { const ev = new PointerEvent('contextmenu', { pointerType: 'touch', bubbles: true, cancelable: true });
+                document.querySelector('#svStage .sv-page').dispatchEvent(ev); return { mode: scanMode(), annule: ev.defaultPrevented }; }""")
+            verifie("appui long au doigt: rien ne bascule", e == {"mode": "page", "annule": False}, e)
         verifie("aucune erreur dans la page", not erreurs, erreurs[:3])
         ctx.close()
     b.close()
