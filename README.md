@@ -14,7 +14,7 @@ Ta bibliothèque de séries, d'animes et de films, à regarder dans le navigateu
 
 Ouvre `index.html` dans Chrome (ou Edge / Opera), puis choisis ton dossier `videos/`. Le navigateur s'en souvient pour les fois suivantes.
 
-Ou l'app **Netflox** (`app/dist/win-unpacked/Netflox.exe` ; le raccourci du menu Démarrer se crée à la main) : la même page dans sa propre fenêtre, sans serveur ni partage. Tu choisis ton dossier `videos/` une fois, puis il se rouvre tout seul ; RTX Video Super Resolution est allumée d'office ; au premier lancement elle reprend ce que ton navigateur gardait pour la page (edits vus, favoris…) : celui d'Opera, Opera GX, Chrome ou Edge qui en a le plus, lu sur une copie (`--sans-import` pour ne rien reprendre). Elle s'ouvre d'office sur ton compte d'hôte (celui coché « compte de l'hôte » dans `comptes.html`) : ce que tu y regardes part dans ce compte, et ce que tu as regardé par un lien de partage revient dans l'app (`--compte <pseudo>` pour en prendre un autre). `F11` plein écran, `F5` recharger, `F12` outils de développement. Pour la refaire après avoir modifié `app/` : `cd app`, `npm install`, `npm run build` → `app/dist/win-unpacked/Netflox.exe`. Ce qui change dans `index.html` et `js/` y arrive sans rien refaire.
+Ou l'app **Netflox** (`app/target/release/Netflox.exe`, écrite en Rust) : la même page dans sa propre fenêtre, sans serveur ni partage. Elle tourne sur WebView2, le moteur de Chromium déjà installé avec Windows : un exe de quelques Mo au lieu d'un Chromium entier. Tu choisis ton dossier `videos/` une fois, puis il se rouvre tout seul ; RTX Video Super Resolution est allumée d'office. Au premier lancement, elle reprend ce que l'ancienne app gardait pour la page (edits vus, favoris…), sinon ce qu'en gardait Opera, Opera GX, Chrome ou Edge, lu sur une copie (`--sans-import` pour ne rien reprendre). Elle s'ouvre d'office sur ton compte d'hôte (celui coché « compte de l'hôte » dans `comptes.html`) : ce que tu y regardes part dans ce compte, et ce que tu as regardé par un lien de partage revient dans l'app (`--compte <pseudo>` pour en prendre un autre). `F11` plein écran, `F5` recharger, `F12` outils de développement. Pour la refaire après avoir modifié `app/` : `cd app`, puis `cargo build --release` (Rust : [rustup.rs](https://rustup.rs)). Ce qui change dans `index.html` et `js/` y arrive sans rien refaire.
 
 ### Regarder depuis un autre appareil
 
@@ -86,7 +86,7 @@ videos/
 ## Vérifier que tout marche
 
 - `node outils/tests-algo-edits.js` : l'algorithme du fil d'edits (quelques secondes, sans navigateur).
-- `python test/scripts/<nom>.py` : un scénario dans Chrome sans fenêtre (Playwright ; `ffmpeg` pour ceux qui fabriquent des vidéos). Chacun travaille sur une copie ou une fausse bibliothèque (ta vraie bibliothèque n'est pas touchée), et sort en erreur (code 1) au premier échec. `securite.py` pour le serveur de partage, `annoter_suite.py`, `spoilers.py` et `coups_de_coeur.py` pour les edits, `app_electron.py` pour l'app.
+- `python test/scripts/<nom>.py` : un scénario dans Chrome sans fenêtre (Playwright ; `ffmpeg` pour ceux qui fabriquent des vidéos). Chacun travaille sur une copie ou une fausse bibliothèque (ta vraie bibliothèque n'est pas touchée), et sort en erreur (code 1) au premier échec. `securite.py` pour le serveur de partage, `annoter_suite.py`, `spoilers.py` et `coups_de_coeur.py` pour les edits, `app_netflox.py` pour l'app (après `cargo build --release`).
 
 ## Crédits
 

@@ -5,11 +5,10 @@
 #  - ce qui est regenere ou recupere tout seul
 # ================================================================
 
-# --- SECRETS : cookie Cloudflare cf_clearance, User-Agent -------
-# Le telechargeur (main.py, src/) est retire du depot; son cookie peut
-# rester sur le disque tant qu'on ne l'a pas efface: jamais dans git.
-src/utils/config/config.json
-src/
+# --- Restes de l'ancien telechargeur (main.py, src/) ---------------
+# Retire du depot; ce qui en traine encore sur le disque n'y revient pas.
+# Seulement le src/ de la racine: celui de app/ est le code de l'app.
+/src/
 
 # --- Bibliotheque media : videos, scans, archives --------------
 videos/
@@ -105,6 +104,8 @@ htmlcov/
 *.sublime-project
 *.sublime-workspace
 node_modules/
+# compilation de l'app (cargo)
+target/
 
 # --- OS ---------------------------------------------------------
 .DS_Store

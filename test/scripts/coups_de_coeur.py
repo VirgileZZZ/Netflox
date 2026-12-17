@@ -96,24 +96,34 @@ cas = [
   ("edit absent d'un cote: garde tel quel",                      {"X": likee}, {"Y": vieille}, (1000, 2)),
 ]
 def py(a, r): return partager.fusionner_edstats(a, r)
-src_app = open(os.path.join(PROJET, "app", "main.js"), encoding="utf-8").read()
+# l'app (app/, en Rust) fusionne elle-meme: son exe le fait sans fenetre
+APP_EXE = next((x for x in (os.path.join(PROJET, "app", "target", d, "Netflox.exe") for d in ("release", "debug")) if os.path.exists(x)), None)
+def rust(a, r):
+    if not APP_EXE:
+        return "pas d'exe de l'app (cd app, cargo build --release)"
+    d = tempfile.mkdtemp(prefix="netflox-fusion-")
+    try:
+        json.dump([a, r, "edstats"], open(os.path.join(d, "e.json"), "w", encoding="utf-8"))
+        subprocess.run([APP_EXE, "--essai-fusion", os.path.join(d, "e.json"), os.path.join(d, "s.json")], check=True, timeout=20)
+        return json.load(open(os.path.join(d, "s.json"), encoding="utf-8"))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 src_page = open(os.path.join(PROJET, "js", "16-compte.js"), encoding="utf-8").read()
 def extraire(src, nom):
     i = src.index("function " + nom); j = src.index("\n}\n", i) + 3
     return src[i:j]
-js_app = "function estObjet(o){ return !!o && typeof o === 'object' && !Array.isArray(o); }\n" + extraire(src_app, "momentDuCoeur") + extraire(src_app, "fusionnerEdstats")
 js_page = extraire(src_page, "momentDuCoeur") + extraire(src_page, "fusionnerEdstats")
-print("== fusion du compte (partager.py, app/main.js, js/16-compte.js)")
+print("== fusion du compte (partager.py, l'app en Rust, js/16-compte.js)")
 for nom, ancien, recent, (j, n) in cas:
     rp = py(ancien, recent)
-    res = [rp]
-    for code in (js_app, js_page):
+    res = [rp, rust(ancien, recent)]
+    for code in (js_page,):
         out = subprocess.run(["node", "-e", code + "\nconsole.log(JSON.stringify(fusionnerEdstats(%s, %s)))" % (json.dumps(ancien), json.dumps(recent))],
                              capture_output=True, text=True)
         res.append(json.loads(out.stdout))
     pareils = all(json.dumps(x, sort_keys=True) == json.dumps(rp, sort_keys=True) for x in res)
     bon = rp["X"]["j"] == j and rp["X"]["n"] == n and pareils
-    verifie(nom, bon, rp["X"] if pareils else "les trois fusions different")
+    verifie(nom, bon, rp["X"] if pareils else ("les trois fusions different", res))
 # la fusion du serveur passe bien par elle
 d = partager.fusionner_donnees({"edstats": {"X": likee}}, {"edstats": {"X": vieille}})
 verifie("fusionner_donnees la suit", d["edstats"]["X"]["j"] == 1000)

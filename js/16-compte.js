@@ -81,7 +81,7 @@ addEventListener('pagehide', () => compteSauver(true));
    decision la plus recente (jt, sinon l'heure du like): avant, une vieille
    fiche de l'edit gardee ici effacait le like pose sur un autre appareil, et
    la renvoyait au compte — les coups de coeur disparaissaient. La meme regle
-   que fusionner_edstats (partager.py) et fusionnerEdstats (app/main.js). */
+   que fusionner_edstats (partager.py) et fusionner_edstats (app/src/compte.rs). */
 function momentDuCoeur(s){ return s && typeof s === 'object' ? (s.jt || s.j || 0) : 0; }
 function fusionnerEdstats(ancien, recent){
   const out = Object.assign({}, ancien, recent);
@@ -319,7 +319,8 @@ $('#comptePanel').addEventListener('submit', async (ev) => {
 /* ------------------------------------------------- dans l'app ------- */
 /* Le compte de l'hote est celui de l'app, d'office: sa progression, ses
    edits vus et ses reglages y arrivent au demarrage, et ce qu'on fait ici y
-   repart. Ce que l'app savait en plus (repris d'Opera) le rejoint aussi. */
+   repart. Ce que l'app savait en plus (repris de l'ancienne app ou du
+   navigateur) le rejoint aussi. */
 function compteAppli(){
   const c = APPLI.lire(false);
   if (!c) return;
