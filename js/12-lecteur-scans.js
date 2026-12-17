@@ -70,12 +70,10 @@ function zoomAt(clientX, clientY, next){
   applyZoom();
 }
 function resetZoom(){ svZoom = 1; svOx = svOy = 0; applyZoom(); }
-/** Palier suivant au clic: on monte jusqu'au maximum, puis retour à l'ajustement. */
-function nextZoomStep(z){
-  const steps = [1, 2, 3, 4.5, SV_MAX];
-  const i = steps.findIndex(s => z < s - 0.01);
-  return i < 0 ? 1 : steps[i];
-}
+/* Le zoom d'un clic: 200 % d'un coup, la ou on vise. Un deuxieme clic rend
+   la page entiere. Avant, chaque clic montait d'un cran (200, 300, 450, 600 %)
+   et il fallait aller au bout pour revenir. */
+const SV_ZOOM_CLIC = 2;
 /** Ce que déclenche un clic simple, selon sa position horizontale (0 à 1). */
 function clickAction(x, dir){
   const edge = 0.22;
@@ -83,10 +81,16 @@ function clickAction(x, dir){
   const forward = dir === 'ltr' ? x > 0.5 : x < 0.5;
   return forward ? 'next' : 'prev';
 }
-/** Vrai si la page déborde du cadre: la molette doit alors défiler, pas zoomer. */
+/** Vrai si la page déborde du cadre: la molette doit alors la faire défiler.
+    Mesure la page elle-meme, sans son zoom: apres un zoom puis un retour a la
+    page entiere, Chrome garde la hauteur de defilement de l'image agrandie,
+    et la molette partait faire defiler du vide. */
 function pageOverflows(){
   const stage = $('#svStage');
-  return stage.scrollHeight > stage.clientHeight + 4;
+  const img = $('#svStage .sv-page img');
+  if (!img) return stage.scrollHeight > stage.clientHeight + 4;
+  const L = layoutRect(img);
+  return L.height > stage.clientHeight + 4 || L.width > stage.clientWidth + 4;
 }
 
 /** URL d'une page, créée à la demande et gardée en mémoire tant qu'elle sert. */
@@ -321,8 +325,9 @@ $('#svStage').addEventListener('scroll', () => {
   clearTimeout(svSaveT);
   svSaveT = setTimeout(saveScanPos, 300);
 }, { passive:true });
-/* Clic: les bords tournent la page, le centre zoome sur l'endroit visé.
-   Un glissement déplace la page zoomée sans jamais tourner. */
+/* Clic: les bords tournent la page, le centre zoome a 200 % sur l'endroit
+   vise, ou rend la page entiere si elle est deja zoomee. Un glissement
+   deplace la page zoomee sans jamais tourner. */
 let svDrag = null;
 $('#svStage').addEventListener('pointerdown', (ev) => {
   if (ev.button !== 0 || ev.target.closest('.sv-endbox')) return;
@@ -357,7 +362,8 @@ const svEndDrag = (ev) => {
     goPage(action === 'next' ? 1 : -1);           // marche aussi quand la page est zoomée
     return;
   }
-  zoomAt(ev.clientX, ev.clientY, nextZoomStep(svZoom));
+  if (svZoom > 1) resetZoom();
+  else zoomAt(ev.clientX, ev.clientY, SV_ZOOM_CLIC);
   svPoke();
 };
 $('#svStage').addEventListener('pointerup', svEndDrag);
@@ -366,13 +372,32 @@ $('#svStage').addEventListener('dblclick', (ev) => { ev.preventDefault(); resetZ
 
 /**
  * Molette, par ordre de priorité:
- *   Ctrl (ou ⌘)          -> zoome, toujours
+ *   Ctrl (ou ⌘)          -> zoome (et le pincement d'un pave tactile, que le
+ *                           navigateur envoie ainsi)
  *   page zoomée          -> déplace la vue, car le zoom est une transformation:
  *                           la mise en page n'a pas grandi, le navigateur n'a
  *                           rien à faire défiler de lui-même
  *   page qui déborde     -> on laisse le défilement natif faire son travail
- *   page entière visible -> rien à défiler, la molette sert donc à zoomer
+ *   page entière visible -> rien à défiler: vers le bas, la page suivante, vers
+ *                           le haut, la précédente. Elle zoomait: on voulait
+ *                           descendre, on se retrouvait dans l'image.
+ * Un tour de molette tourne une page, pas trois: apres une page tournee, la
+ * molette ne compte plus tant qu'elle n'a pas marque une pause (un pave
+ * tactile continue d'envoyer son elan pendant une seconde).
  */
+const SV_ROUE_SEUIL = 40, SV_ROUE_PAUSE = 220;
+let svRoue = 0, svRoueBloque = false, svRoueT = 0;
+function tournerALaMolette(dy){
+  clearTimeout(svRoueT);
+  svRoueT = setTimeout(() => { svRoueBloque = false; svRoue = 0; }, SV_ROUE_PAUSE);
+  if (svRoueBloque) return 'attente';
+  svRoue += dy;
+  if (Math.abs(svRoue) < SV_ROUE_SEUIL) return 'attente';
+  const sens = svRoue > 0 ? 1 : -1;
+  svRoue = 0; svRoueBloque = true;
+  goPage(sens);
+  return sens > 0 ? 'suivante' : 'precedente';
+}
 function onScanWheel(ev){
   const step = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1;
   const dy = ev.deltaY * step, dx = ev.deltaX * step;
@@ -393,9 +418,9 @@ function onScanWheel(ev){
   }
   if (scanMode() === 'scroll' || pageOverflows()) return 'scroll';
   ev.preventDefault();
-  zoomAt(ev.clientX, ev.clientY, svZoom * (dy < 0 ? 1.18 : 1 / 1.18));
+  if (!dy) return 'rien';
   svPoke();
-  return 'zoom';
+  return tournerALaMolette(dy);
 }
 $('#svStage').addEventListener('wheel', onScanWheel, { passive:false });
 

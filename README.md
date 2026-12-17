@@ -5,7 +5,7 @@ Ta bibliothèque de séries, d'animes et de films, à regarder dans le navigateu
 - **Bibliothèque** : jaquettes, saisons, épisodes, reprise là où tu t'es arrêté, favoris, catégories, notes en étoiles et notes IMDb.
 - **Lecteur vidéo** : sous-titres `.vtt` (sans fond, déplaçables à la souris), autres langues audio, passer le générique, épisode suivant automatique, aperçu au survol de la barre, raccourcis clavier.
 - **Partage** : un lien pour regarder depuis le téléphone ou la télé sur la même box, ou depuis n'importe où via un tunnel Cloudflare.
-- **Scans et documents** : lecteur de scans page par page, PDF, Markdown et texte. Les EPUB, CBZ et CBR sont listés mais s'ouvrent dans une liseuse (aucun navigateur ne les affiche).
+- **Scans et documents** : lecteur de scans page par page (un clic zoome à 200 % là où tu vises, un second rend la page entière ; la molette tourne les pages, `Ctrl` + molette zoome), PDF, Markdown et texte. Les EPUB, CBZ et CBR sont listés mais s'ouvrent dans une liseuse (aucun navigateur ne les affiche).
 - **Edits** : un fil vertical façon téléphone, qui ne montre que les edits sans spoiler pour ce que tu as déjà vu. Il est rebattu à chaque ouverture et repart du premier. Le cœur range un edit dans tes **coups de cœur** : la pastille rose en haut du fil les rassemble, du plus récent au plus ancien.
 
 ## Démarrer
@@ -86,7 +86,7 @@ videos/
 ## Vérifier que tout marche
 
 - `node outils/tests-algo-edits.js` : l'algorithme du fil d'edits (quelques secondes, sans navigateur).
-- `python test/scripts/<nom>.py` : un scénario dans Chrome sans fenêtre (Playwright ; `ffmpeg` pour ceux qui fabriquent des vidéos). Chacun travaille sur une copie ou une fausse bibliothèque (ta vraie bibliothèque n'est pas touchée), et sort en erreur (code 1) au premier échec. `securite.py` pour le serveur de partage, `annoter_suite.py`, `spoilers.py` et `coups_de_coeur.py` pour les edits, `app_netflox.py` pour l'app (après `cargo build --release`).
+- `python test/scripts/<nom>.py` : un scénario dans Chrome sans fenêtre (Playwright ; `ffmpeg` pour ceux qui fabriquent des vidéos). Chacun travaille sur une copie ou une fausse bibliothèque (ta vraie bibliothèque n'est pas touchée), et sort en erreur (code 1) au premier échec. `securite.py` pour le serveur de partage, `annoter_suite.py`, `spoilers.py` et `coups_de_coeur.py` pour les edits, `scans_zoom.py` pour le lecteur de scans, `app_netflox.py` pour l'app (après `cargo build --release`).
 
 ## Crédits
 

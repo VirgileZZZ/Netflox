@@ -1,6 +1,6 @@
 [package]
 name = "netflox"
-version = "2.0.0"
+version = "1.0.0"
 edition = "2021"
 description = "Netflox sur ce PC: la bibliotheque dans sa propre fenetre, sans serveur ni partage"
 authors = ["VirgileZZZ"]
