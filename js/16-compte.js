@@ -24,7 +24,7 @@
    refont toutes seules, et pesent trop pour voyager. */
 const COMPTE_PREFIXES = /^(pg|rd|sc|oubli|fav)\./;
 const COMPTE_CLES = new Set(['edvus', 'edstats', 'inviteId', 'sublang', 'subpos', 'vol', 'rate',
-                             'edMute', 'edVol', 'edRate', 'svMode', 'svFit', 'svDir', 'rsize', 'reglages']);
+                             'edMute', 'edVol', 'edRate', 'svMode', 'svDir', 'rsize', 'reglages']);
 
 function cleDuCompte(k){ return COMPTE_PREFIXES.test(k) || COMPTE_CLES.has(k); }
 

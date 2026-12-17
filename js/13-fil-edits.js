@@ -281,6 +281,22 @@ function edVolumeDe(e){
   return Math.max(0, Math.min(1, edVolume() * (e ? edGainDe(e.rel) : 1)));
 }
 
+/**
+ * La boucle des edits, sans l'attribut loop. Avec lui, Chromium (Chrome, Edge,
+ * Opera, l'app) rend certains edits muets pour de bon des le deuxieme tour: le
+ * son est encore decode, mais plus rien ne sort. Ni loop ni un retour a 0 ne le
+ * rendent, seul un rechargement le fait (mesure sur un edit de Mushoku Tensei,
+ * le defaut est dans sa piste son). Arrive au bout, on recharge donc la video
+ * et on la relance. load() remet la vitesse a 1: on la repose.
+ */
+function relancerEdit(v){
+  const vitesse = v.playbackRate;
+  v.load();
+  v.playbackRate = vitesse;
+  // la relance refusee: la video reste a l'arret, et l'ecran doit le montrer
+  v.play().catch(() => v.dispatchEvent(new Event('pause')));
+}
+
 /* Ce qu'on a deja regarde reste sur cet appareil, comme la progression: rien
    de tout ca ne part dans le fichier d'accompagnement ni dans le partage. */
 let edVusCache = null;
@@ -800,7 +816,7 @@ function edRendre(caches, start){
   $('#edRail').scrollTop = 0;
   $('#edRail').innerHTML = edCtx.list.map((e,i) =>
     '<section class="ed-slide paused" data-i="' + i + '">' +
-      '<video playsinline loop preload="none"></video>' +
+      '<video playsinline preload="none"></video>' +
       '<div class="ed-play">' + SVG_LIRE + '</div>' +
       '<div class="ed-cap"><b>' + esc(e.title) + '</b>' +
         '<span class="ed-meta">' + esc(edLegende(e, null)) + '</span></div>' +
@@ -1014,7 +1030,7 @@ function paintEdMute(){
   $('#edVolPct').textContent = Math.round(n * 100);
   $('#edVolBar').setAttribute('aria-valuenow', Math.round(n * 100));
   $('#edVolBar').setAttribute('aria-valuetext', muet ? 'coupé' : Math.round(n * 100) + ' %');
-  $('.ed-volwrap').classList.toggle('muet', muet);
+  $('.ed-side .ed-volwrap').classList.toggle('muet', muet);
 }
 
 $('#edClose').addEventListener('click', closeEdits);
@@ -1069,7 +1085,7 @@ $('#edVolBar').addEventListener('keydown', (ev) => {
   edPoserVolume(edVolume() + d);
 });
 // la molette sur le coin du son, sans avoir a viser la jauge
-$('.ed-volwrap').addEventListener('wheel', (ev) => {
+$('.ed-side .ed-volwrap').addEventListener('wheel', (ev) => {
   ev.preventDefault();
   edPoserVolume(edVolume() + (ev.deltaY < 0 ? .05 : -.05));
 }, { passive:false });
@@ -1131,9 +1147,15 @@ $('#edRail').addEventListener('timeupdate', (ev) => {
     if (e) edMarquerVu(e.rel);
   }
 }, true);
+// au bout, l'edit au premier plan repart (relancerEdit: la boucle qui garde le son)
+$('#edRail').addEventListener('ended', (ev) => {
+  const s = ev.target.closest('.ed-slide');
+  if (edCtx && s && +s.dataset.i === edCtx.i) relancerEdit(ev.target);
+}, true);
 ['play','pause'].forEach(nom => $('#edRail').addEventListener(nom, (ev) => {
   const s = ev.target.closest('.ed-slide');
-  if (s) s.classList.toggle('paused', nom === 'pause');
+  // arrive au bout, la video s'arrete un instant avant de repartir: pas de bouton lecture qui clignote
+  if (s && !(nom === 'pause' && ev.target.ended)) s.classList.toggle('paused', nom === 'pause');
   if (nom === 'play'){
     ev.target.playbackRate = edRate();
     // edToggle et la barre d'espace demarrent la video sans passer par edPlay

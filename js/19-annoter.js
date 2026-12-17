@@ -285,6 +285,7 @@ async function annMontrer(){
   ANN.src = s;
   vid.src = s.url;
   vid.muted = store.get('annMute', true) !== false;
+  vid.volume = edVolumeDe(e);
   annPeindreSon();
   vid.play().then(() => $('#annEcran').classList.remove('arret'))
             .catch(() => $('#annEcran').classList.add('arret'));
@@ -296,17 +297,71 @@ function annIllisible(){
 }
 $('#annVid').addEventListener('error', () => { if ($('#annVid').getAttribute('src')) annIllisible(); });
 $('#annVid').addEventListener('play',  () => $('#annEcran').classList.remove('arret'));
-$('#annVid').addEventListener('pause', () => $('#annEcran').classList.add('arret'));
+// au bout, il s'arrete un instant avant de repartir: le bouton lecture ne clignote pas
+$('#annVid').addEventListener('pause', () => { if (!$('#annVid').ended) $('#annEcran').classList.add('arret'); });
+// la boucle qui garde le son (relancerEdit, dans le fil d'edits)
+$('#annVid').addEventListener('ended', () => relancerEdit($('#annVid')));
 function annBasculer(){ const v = $('#annVid'); if (!v.getAttribute('src')) return; v.paused ? v.play().catch(() => {}) : v.pause(); }
-$('#annEcran').addEventListener('click', (ev) => { if (!ev.target.closest('#annSon')) annBasculer(); });
+$('#annEcran').addEventListener('click', annBasculer);
+/* Un clic sur le son ne descend pas jusqu'a l'ecran. Le haut-parleur change
+   d'icone pendant le clic: l'element clique n'est deja plus dans la page quand
+   l'ecran le recoit, on ne peut plus savoir d'ou il venait — et allumer le son
+   mettait l'edit en pause. */
+$('.ann-volwrap').addEventListener('click', (ev) => ev.stopPropagation());
 
+/* Le son: la meme jauge que dans le fil, au meme niveau. Le volume est celui
+   du fil (edVol), corrige par edit (ED_GAINS): un edit sonne ici comme il
+   sonnera la-bas. Couper reste propre a l'annotation, muette d'office. */
 function annPeindreSon(){
-  const m = $('#annVid').muted, b = $('#annSon');
+  const v = $('#annVid'), b = $('#annSon');
+  const m = v.muted || edVolume() === 0, n = edVolume();
   b.innerHTML = m ? SVG_MUET : SVG_SON;
   b.setAttribute('aria-label', m ? 'Activer le son' : 'Couper le son');
+  $('#annVolFill').style.height = (n * 100) + '%';
+  $('#annVolPct').textContent = Math.round(n * 100);
+  $('#annVolBar').setAttribute('aria-valuenow', Math.round(n * 100));
+  $('#annVolBar').setAttribute('aria-valuetext', m ? 'coupé' : Math.round(n * 100) + ' %');
+  $('.ann-volwrap').classList.toggle('muet', m);
 }
 function annBasculerSon(){ const v = $('#annVid'); v.muted = !v.muted; store.set('annMute', v.muted); annPeindreSon(); }
 $('#annSon').addEventListener('click', annBasculerSon);
+/* Poser un volume rallume le son, comme dans le fil. */
+function annPoserVolume(n){
+  n = Math.max(0, Math.min(1, n));
+  store.set('edVol', n);
+  const v = $('#annVid'), e = ANN.serie && ANN.serie.edits[ANN.i];
+  if (n > 0 && v.muted){ v.muted = false; store.set('annMute', false); }
+  v.volume = edVolumeDe(e);
+  annPeindreSon();
+}
+function annVolDepuisY(clientY){
+  const r = $('#annVolBar .ed-voltrack').getBoundingClientRect();
+  if (!r.height) return;
+  annPoserVolume(Math.round((1 - (clientY - r.top) / r.height) * 50) / 50);
+}
+const annVolBar = $('#annVolBar');
+annVolBar.addEventListener('pointerdown', (ev) => {
+  ev.preventDefault();
+  annVolBar.setPointerCapture(ev.pointerId);
+  annVolBar.classList.add('open');   // reste ouverte tant qu'on glisse, meme en sortant
+  annVolDepuisY(ev.clientY);
+});
+annVolBar.addEventListener('pointermove', (ev) => {
+  if (annVolBar.hasPointerCapture(ev.pointerId)) annVolDepuisY(ev.clientY);
+});
+['pointerup','pointercancel'].forEach(nom =>
+  annVolBar.addEventListener(nom, () => annVolBar.classList.remove('open')));
+annVolBar.addEventListener('keydown', (ev) => {
+  const d = ev.key === 'ArrowUp' ? .05 : ev.key === 'ArrowDown' ? -.05 : 0;
+  if (!d) return;
+  ev.preventDefault(); ev.stopPropagation();
+  annPoserVolume(edVolume() + d);
+});
+// la molette sur le coin du son, sans avoir a viser la jauge
+$('.ann-volwrap').addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  annPoserVolume(edVolume() + (ev.deltaY < 0 ? .05 : -.05));
+}, { passive:false });
 
 /* Suivant: avec « seulement ceux a faire », on saute ce qui est deja annote.
    Arrive au bout d'une oeuvre complete, on passe a la prochaine qui reste. */
@@ -349,6 +404,7 @@ addEventListener('keydown', (ev) => {
   else if (ev.key === 'ArrowRight'){ ev.preventDefault(); annSuivant(1); }
   else if (ev.key === 'ArrowLeft'){ ev.preventDefault(); annSuivant(-1); }
   else if (k === 'm'){ annBasculerSon(); }
+  else if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown'){ ev.preventDefault(); annPoserVolume(edVolume() + (ev.key === 'ArrowUp' ? .05 : -.05)); }
   else if (ev.key === '0'){ annPoser('aucun'); }
   else if (k === 's'){ annPoser('suite'); }
   else if (ev.key === 'Delete' || ev.key === 'Backspace'){ ev.preventDefault(); annPoser(''); }

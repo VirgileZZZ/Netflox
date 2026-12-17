@@ -37,7 +37,7 @@ try:
                      ("telephone", {"viewport": {"width": 390, "height": 760}, "is_mobile": True, "has_touch": True, "device_scale_factor": 2})):
         print("== " + nom)
         ctx = b.new_context(**vue)
-        ctx.add_init_script("try { localStorage.setItem('ad2.svMode', JSON.stringify('page')); localStorage.setItem('ad2.svFit', JSON.stringify('height')); } catch(e) {}")
+        ctx.add_init_script("try { localStorage.setItem('ad2.svMode', JSON.stringify('page')); localStorage.setItem('ad2.svFit', JSON.stringify('width')); } catch(e) {}")
         pg = ctx.new_page(); erreurs = []; pg.on("pageerror", lambda e: erreurs.append(str(e)))
         pg.goto("http://127.0.0.1:8798/"); pg.wait_for_function("() => typeof S !== 'undefined' && S.animes.length", timeout=30000)
         pg.evaluate("() => { const a = S.byKey.get('serie-scan'); const g = a.scanGroups[0]; openScan(chapSpec(a, g, g.chapters[0])); }")
@@ -99,11 +99,11 @@ try:
             pg.mouse.click(1280 * 0.95, 400); pg.wait_for_timeout(450)
             verifie("clic sur le bord droit: page suivante", pg.evaluate(ETAT)["page"] == 3, pg.evaluate(ETAT))
 
-            # 6. ajustee a la largeur, la page depasse l'ecran: la molette la fait defiler
-            pg.click("#svFit"); pg.wait_for_timeout(500)
-            pg.mouse.move(640, 400); pg.mouse.wheel(0, 300); pg.wait_for_timeout(500)
-            e = pg.evaluate("() => ({ page: svPage, zoom: svZoom, haut: document.getElementById('svStage').scrollTop })")
-            verifie("ajustee a la largeur: la molette defile dans la page", e["page"] == 3 and e["zoom"] == 1 and e["haut"] > 100, e)
+            # 6. plus de bouton Hauteur / Largeur: la page tient en hauteur, meme
+            # avec un ancien reglage « largeur » encore enregistre
+            e = pg.evaluate("""() => { const i = document.querySelector('#svStage .sv-page img').getBoundingClientRect(), s = document.getElementById('svStage');
+                return { bouton: !!document.getElementById('svFit'), largeur: SV.classList.contains('fit-width'), tient: i.height <= s.clientHeight + 1 }; }""")
+            verifie("plus de bouton Hauteur, la page tient en hauteur", e == {"bouton": False, "largeur": False, "tient": True}, e)
         # 7. le clic droit sur la page: le defilement, puis retour page par page
         if nom == "PC":
             pg.keyboard.press("0"); pg.wait_for_timeout(300)

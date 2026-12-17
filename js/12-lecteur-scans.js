@@ -134,13 +134,10 @@ async function openScan(spec, startPage){
   svPoke();
 }
 function scanMode(){ return store.get('svMode', 'page'); }
-function scanFit(){ return store.get('svFit', 'height'); }
 function scanDir(){ return store.get('svDir', 'ltr'); }
 function paintScanMode(){
   $('#svMode').textContent = scanMode() === 'page' ? 'Page' : 'Défilement';
-  $('#svFit').textContent  = scanFit()  === 'height' ? 'Hauteur' : 'Largeur';
   $('#svDir').textContent  = scanDir() === 'ltr' ? '→' : '←';
-  SV.classList.toggle('fit-width', scanFit() === 'width');
   SV.classList.toggle('scroll-mode', scanMode() === 'scroll');
   $('#svPrev').hidden = $('#svNext').hidden = $('#svRange').hidden = scanMode() === 'scroll';
 }
@@ -311,10 +308,6 @@ async function basculerModeScan(){
   paintScanMode(); await renderScan(); svPoke();
 }
 $('#svMode').addEventListener('click', basculerModeScan);
-$('#svFit').addEventListener('click', () => {
-  store.set('svFit', scanFit() === 'height' ? 'width' : 'height');
-  paintScanMode(); svPoke();
-});
 $('#svDir').addEventListener('click', () => {
   store.set('svDir', scanDir() === 'ltr' ? 'rtl' : 'ltr');
   paintScanMode();
