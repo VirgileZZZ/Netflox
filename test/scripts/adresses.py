@@ -11,7 +11,7 @@ def verifie(nom, cond, detail=""):
 
 T = tempfile.mkdtemp(prefix="netflox-adresses-")
 shutil.copy(os.path.join(partager.RACINE, "index.html"), T)
-for d in ("js", "icones"):
+for d in ("js", "css", "icones"):
     shutil.copytree(os.path.join(partager.RACINE, d), os.path.join(T, d))
 def clip(chemin):
     os.makedirs(os.path.dirname(chemin), exist_ok=True)

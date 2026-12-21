@@ -93,7 +93,7 @@ print("7. page des comptes (copie isolee)")
 VRAIE = partager.RACINE
 T = tempfile.mkdtemp(prefix="netflox-admin-")
 for f in ("index.html", "comptes.html"): shutil.copy(os.path.join(VRAIE, f), T)
-shutil.copytree(os.path.join(VRAIE, "js"), os.path.join(T, "js")); shutil.copytree(os.path.join(VRAIE, "icones"), os.path.join(T, "icones"))
+shutil.copytree(os.path.join(VRAIE, "js"), os.path.join(T, "js")); shutil.copytree(os.path.join(VRAIE, "css"), os.path.join(T, "css")); shutil.copytree(os.path.join(VRAIE, "icones"), os.path.join(T, "icones"))
 S1 = os.path.join(T, "videos", "serie-test", "saison1"); os.makedirs(S1)
 for n in (1, 2, 3): open(os.path.join(S1, "serie-test_%d.mp4" % n), "wb").write(b"x")
 partager.RACINE = T; partager.construire_index()

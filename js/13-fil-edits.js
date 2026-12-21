@@ -235,6 +235,7 @@ function paintEdRate(){
 
 /** Format, poids, et la definition reelle des que le fichier l'a annoncee. */
 function edLegende(e, v){
+  if (S.shared && !S.estHote) return '';
   const bouts = [String(e.ext).toUpperCase(), fmtSize(e.size)];
   if (v && v.videoWidth) bouts.push(v.videoWidth + ' × ' + v.videoHeight);
   return bouts.join(' · ');
@@ -262,7 +263,12 @@ function edVolume(){
    meme nom ne disent plus laquelle est la bonne: ce nom-la n'a plus de repli
    (il passe a 1) et la console le signale, plutot que le dernier gagne. */
 let edGainsParNom = null;
+/* La mesure posee par outils/mesurer_edits.py dans le bibliotheque.json de la
+   serie (« gains_edits ») passe avant la table: elle suit les fichiers ajoutes
+   et convertis sans toucher au code. La table reste le repli. */
 function edGainDe(rel){
+  const m = S.gains && S.gains[rel];
+  if (typeof m === 'number' && m > 0) return m;
   if (typeof ED_GAINS[rel] === 'number') return ED_GAINS[rel];
   if (!edGainsParNom){
     edGainsParNom = {};
@@ -279,6 +285,95 @@ function edGainDe(rel){
 }
 function edVolumeDe(e){
   return Math.max(0, Math.min(1, edVolume() * (e ? edGainDe(e.rel) : 1)));
+}
+/** Le dernier volume non nul: le haut-parleur le rend quand la jauge est tout en bas. */
+function edVolumeAvant(){
+  const v = store.get('edVolAvant', .5);
+  return typeof v === 'number' && v > 0 && v <= 1 ? v : .5;
+}
+/* Sur iPhone, video.volume ne fait rien: la jauge affichait 50 % et l'edit
+   jouait a 100 %, gains compris. Le son passe alors par Web Audio (un
+   GainNode), qui marche pour une video de la meme origine — le cas du lien.
+   Seulement une fois le contexte reveille par un geste: endormi, il rendrait
+   la video muette, ce qui serait pire que trop fort. */
+let edAudio = null;
+const edNoeuds = new WeakMap();
+function edNoeudSon(v){
+  if (VOLUME_REGLABLE || !v) return null;
+  const C = window.AudioContext || window.webkitAudioContext;
+  if (!C) return null;
+  if (!edAudio){ try { edAudio = new C(); } catch(e){ return null; } }
+  if (edAudio.state !== 'running') return null;
+  let g = edNoeuds.get(v);
+  if (!g){
+    try {
+      const src = edAudio.createMediaElementSource(v);
+      g = edAudio.createGain();
+      src.connect(g); g.connect(edAudio.destination);
+      edNoeuds.set(v, g);
+    } catch(e){ return null; }
+  }
+  return g;
+}
+/** Le volume de cet edit (jauge x gain), sur la balise ou par Web Audio. */
+function edPoserSon(v, e){
+  if (!v) return;
+  const n = edVolumeDe(e);
+  const g = edNoeudSon(v);
+  if (g) g.gain.value = n; else v.volume = n;
+}
+// le premier geste reveille le contexte (iPhone): les edits suivants passent par lui
+addEventListener('pointerdown', () => {
+  if (VOLUME_REGLABLE) return;
+  const C = window.AudioContext || window.webkitAudioContext;
+  if (!C) return;
+  if (!edAudio){ try { edAudio = new C(); } catch(e){ return; } }
+  if (edAudio.state === 'suspended') edAudio.resume().catch(() => {});
+}, true);
+/* La jauge de son, la meme dans le fil et dans l'annotation: elle y etait
+   copiee mot pour mot, defauts compris. `poser(n)` pose le volume (0 a 1),
+   `lire()` le rend. */
+function brancherJauge(barre, coin, poser, lire){
+  const piste = barre.querySelector('.ed-voltrack');
+  const depuisY = (y) => {
+    const r = piste.getBoundingClientRect();
+    if (r.height) poser(Math.round((1 - (y - r.top) / r.height) * 50) / 50);
+  };
+  barre.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    barre.setPointerCapture(ev.pointerId);
+    barre.classList.add('open');   // reste ouverte tant qu'on glisse, meme en sortant
+    depuisY(ev.clientY);
+  });
+  barre.addEventListener('pointermove', (ev) => { if (barre.hasPointerCapture(ev.pointerId)) depuisY(ev.clientY); });
+  ['pointerup', 'pointercancel'].forEach(nom => barre.addEventListener(nom, () => barre.classList.remove('open')));
+  // les fleches, tant que la jauge a le focus: sinon elles changent d'edit
+  barre.addEventListener('keydown', (ev) => {
+    const pas = { ArrowUp: .05, ArrowRight: .05, ArrowDown: -.05, ArrowLeft: -.05, PageUp: .2, PageDown: -.2 }[ev.key];
+    const fixe = ev.key === 'Home' ? 0 : ev.key === 'End' ? 1 : null;
+    if (pas === undefined && fixe === null) return;
+    ev.preventDefault(); ev.stopPropagation();
+    poser(fixe !== null ? fixe : lire() + pas);
+  });
+  // la molette sur le coin du son, sans avoir a viser la jauge
+  coin.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    poser(lire() + (ev.deltaY < 0 ? .05 : -.05));
+  }, { passive: false });
+}
+function peindreJauge(barre, n, muet){
+  const pc = Math.round(n * 100);
+  barre.querySelector('.ed-voltrack i').style.height = (n * 100) + '%';
+  barre.querySelector('.ed-volpct').textContent = pc;
+  barre.setAttribute('aria-valuenow', pc);
+  barre.setAttribute('aria-valuetext', muet ? 'coupé' : pc + ' %');
+}
+/* Un edit branche sur une balise: l'adresse du fichier en file:// (la
+   super-resolution du GPU ne prend pas un blob:), le blob: en repli. */
+function edBrancherSource(v, e, s){
+  const direct = urlDirecte(e);
+  v.dataset.replier = direct ? s.url : '';
+  v.src = direct || s.url;
 }
 
 /**
@@ -298,22 +393,27 @@ function relancerEdit(v){
 }
 
 /* Ce qu'on a deja regarde reste sur cet appareil, comme la progression: rien
-   de tout ca ne part dans le fichier d'accompagnement ni dans le partage. */
+   de tout ca ne part dans le fichier d'accompagnement ni dans le partage.
+   1: vu. 2: vu alors qu'il etait permis — il ne sera plus jamais recache,
+   meme quand une saison ajoutee repousse la fin de la serie. Ce qu'on a
+   devoile expres (bouton Spoilers, « Voir quand meme ») reste a 1. */
 let edVusCache = null;
 function edVus(){ if (!edVusCache) edVusCache = store.get('edvus', {}) || {}; return edVusCache; }
 function edMarquerVu(rel){
+  if (!rel) return;
   const v = edVus();
-  if (!rel || v[rel]) return;
-  v[rel] = 1;
+  const n = edCtx && edCtx.permis && edCtx.permis.has(rel) ? 2 : 1;
+  if ((+v[rel] || 0) >= n) return;
+  v[rel] = n;
   store.set('edvus', v);
 }
 
 /* ------------------------------------------------ temps passé devant --
  * Ce qui nourrit l'ordre du fil: pour chaque edit, le nombre de passages, le
- * temps cumulé passé devant et sa durée. On mesure du moment où la diapo prend
- * la main à celui où on la quitte — pas le temps de lecture de la vidéo: un
- * fichier qui ne démarre pas et qu'on regarde quand même compte, et à
- * l'inverse une vidéo qui tourne dans un onglet caché ne compte pas.
+ * temps de vidéo réellement lu (voir edDwellAvance: vitesse, pauses, sauts et
+ * glissements à part) et sa durée. Une diapo restée devant les yeux sans que
+ * la vidéo démarre compte comme une « impression » (edImpression): un peu
+ * d'usure, pour qu'un edit zappé avant de démarrer ne revienne pas toujours.
  *
  * Comme la progression et les edits déjà vus, ça reste sur cet appareil. Rien
  * de ce qu'on regarde ne part dans le fichier d'accompagnement ni dans le lien
@@ -340,7 +440,9 @@ let edDwellRel = null,        // l'edit en cours de mesure
     edDwellAncre = -1,        // derniere position connue, en secondes de media
     edDwellCumul = 0,         // secondes de media deja consommees
     edDwellMax = 0,           // position la plus avancee atteinte
-    edDwellBoucle = false;    // la video a reboucle depuis la fin
+    edDwellBoucle = false,    // la video a reboucle depuis la fin
+    edDwellDepuis = 0,        // l'heure ou la diapo a pris la main (0: onglet cache)
+    edDwellPret = false;      // la video avait de quoi demarrer
 function edStats(){ if (!edStatsCache) edStatsCache = store.get('edstats', {}) || {}; return edStatsCache; }
 /* La table entiere pese 36 Ko. L'ecrire a chaque diapo, en JSON et en
    synchrone, saccade le defilement. On note qu'elle a bouge, et on la pose sur
@@ -352,11 +454,29 @@ function edStatsMarquer(){
   clearTimeout(edStatsMinuteur);
   edStatsMinuteur = setTimeout(edStatsEcrire, ED_ECRITURE);
 }
+/* Un autre onglet a pu ecrire la table depuis (un coeur pose la-bas): on la
+   relit et on fusionne avant d'ecrire, au lieu d'ecraser avec notre copie.
+   Les mesures: la plus recente (at). Le coeur: la decision la plus recente
+   (jt), la regle de fusionnerEdstats et du serveur. Ce que la purge vient de
+   jeter ici n'est pas repris de la-bas. */
+const edJetes = new Set();
+function momentDuCoeur(s){ return s && typeof s === 'object' ? (s.jt || s.j || 0) : 0; }
 function edStatsEcrire(){
   clearTimeout(edStatsMinuteur);
   if (!edStatsSale) return;
   edStatsSale = false;
-  store.set('edstats', edStats());
+  const mien = edStats(), range = store.get('edstats', {}) || {};
+  for (const [rel, r] of Object.entries(range)){
+    if (!r || typeof r !== 'object' || edJetes.has(rel)) continue;
+    const m = mien[rel];
+    if (!m || typeof m !== 'object'){ mien[rel] = r; continue; }
+    const coeur = momentDuCoeur(r) > momentDuCoeur(m) ? r : m;
+    const j = coeur.j || 0, jt = coeur.jt;
+    if ((+r.at || 0) > (+m.at || 0)) Object.assign(m, r);
+    m.j = j;
+    if (jt) m.jt = jt;
+  }
+  store.set('edstats', mien);
 }
 function edStatDe(rel){
   const st = edStats();
@@ -384,7 +504,10 @@ function edDwellDebut(e){
   edDwellRel = e ? e.rel : null;
   edDwellActif = false; edDwellAncre = -1;
   edDwellCumul = 0; edDwellMax = 0; edDwellBoucle = false;
+  edDwellDepuis = e ? Date.now() : 0; edDwellPret = false;
 }
+/** La video de la diapo a de quoi demarrer: la zapper est alors un refus. */
+function edDwellCharge(){ if (edDwellRel) edDwellPret = true; }
 function edDwellMarche(v){
   if (!edDwellRel) return;
   edDwellActif = true;
@@ -421,13 +544,37 @@ function edDwellEchec(rel){
   s.at = Date.now();
   edStatsMarquer();
 }
+/* Une diapo restee devant au moins ED_IMPRESSION sans que la video ait
+   vraiment tourne: zappee avant de demarrer. Avant, rien n'etait compte —
+   l'edit gardait sa nouveaute entiere et revenait en tete a chaque fois.
+   Un peu d'usure (im, dans edUsure); et une demi-observation sans plaisir
+   seulement si la video etait prete: un fichier lent n'est pas puni. */
+const ED_IMPRESSION = 600;   // ms
+function edImpression(rel, pret){
+  const s = edStatDe(rel);
+  const maintenant = Date.now();
+  const gamma = s.at ? Math.pow(.5, (maintenant - s.at) / 86400000 / ED_DEMI_VIE) : 0;
+  s.t  = Math.round(s.t  * gamma * 100) / 100;
+  s.tb = Math.round(s.tb * gamma * 100) / 100;
+  s.c  = Math.round(s.c  * gamma * 1000) / 1000;
+  s.n  = Math.round((s.n * gamma + (pret ? .5 : 0)) * 1000) / 1000;
+  s.ko = Math.round(s.ko * gamma * 100) / 100;
+  s.im = Math.round(((s.im || 0) * gamma + 1) * 1000) / 1000;
+  s.at = maintenant;
+  edStatsMarquer();
+}
 function edDwellFin(){
   edDwellArret();
   const rel = edDwellRel, secondes = edDwellCumul;
   const atteint = edDwellMax, boucle = edDwellBoucle;
+  const devant = edDwellDepuis ? Date.now() - edDwellDepuis : 0, pret = edDwellPret;
   edDwellRel = null; edDwellCumul = 0; edDwellMax = 0; edDwellBoucle = false;
+  edDwellDepuis = 0; edDwellPret = false;
   if (!rel) return;
-  if (secondes < ED_DWELL_MIN) return;
+  if (secondes < ED_DWELL_MIN){
+    if (devant >= ED_IMPRESSION) edImpression(rel, pret);
+    return;
+  }
   const s = edStatDe(rel);
   const maintenant = Date.now();
   // Les compteurs vieillissent avant d'encaisser le passage: l'estimateur
@@ -443,6 +590,7 @@ function edDwellFin(){
   s.c  = Math.round((s.c  * gamma + part) * 1000) / 1000;
   s.n  = Math.round((s.n  * gamma + 1) * 1000) / 1000;
   s.ko = Math.round(s.ko * gamma * 100) / 100;   // une lecture reussie efface l'echec
+  if (s.im) s.im = Math.round(s.im * gamma * 1000) / 1000;
   s.at = maintenant;
   edStatsMarquer();
 }
@@ -455,21 +603,41 @@ function edDureeEdit(rel, d){
   s.d = v;
   edStatsMarquer();
 }
-/** Ce que l'algorithme a besoin de savoir, ramassé au moment d'ouvrir le fil. */
 /* Les mesures d'un edit disparu du disque ne servent plus a rien et ne
-   s'effacent jamais toutes seules. On les jette a l'ouverture du fil, ou la
-   bibliotheque complete est sous la main. */
+   s'effacent jamais toutes seules. Mais « absent a l'ouverture du fil » ne
+   veut pas dire disparu: un seul dossier glisse dans la page, un disque pas
+   branche, un dossier renomme le temps d'un reencodage. Avant, tout ca
+   effacait les coeurs de toutes les autres series. Donc:
+   - un coeur (pose ou retire: j, jt) ne part jamais, c'est un choix;
+   - le reste est note absent, et jete apres ED_PURGE_JOURS d'absence;
+   - une bibliotheque plus petite que d'habitude ne juge rien (sauf si elle
+     l'est depuis aussi longtemps: la serie a vraiment ete retiree). */
+const ED_PURGE_JOURS = 60;
 function edPurgerStats(){
   const vivants = new Set();
   for (const a of S.animes) for (const e of a.edits) vivants.add(e.rel);
   if (!vivants.size) return 0;
+  const maintenant = Date.now(), delai = ED_PURGE_JOURS * 86400000;
+  const series = S.animes.filter(a => a.edits.length).length;
+  const avant = store.get('edSeries', null);
+  if (avant && series < avant.n && maintenant - (+avant.at || 0) < delai) return 0;
+  store.set('edSeries', { n: series, at: maintenant });
   const st = edStats();
-  let jetes = 0;
-  for (const rel of Object.keys(st)) if (!vivants.has(rel)){ delete st[rel]; jetes++; }
-  if (jetes) edStatsMarquer();
+  let jetes = 0, bouge = false;
+  for (const [rel, s] of Object.entries(st)){
+    if (!s || typeof s !== 'object') continue;
+    if (vivants.has(rel)){ if (s.abs){ delete s.abs; bouge = true; } continue; }
+    if (s.j || s.jt) continue;
+    if (!s.abs){ s.abs = maintenant; bouge = true; }
+    else if (maintenant - s.abs > delai){ delete st[rel]; edJetes.add(rel); jetes++; }
+  }
+  if (jetes || bouge) edStatsMarquer();
   return jetes;
 }
+/** Ce que l'algorithme a besoin de savoir. Le suivi des series (une lecture
+    de toute la progression) se calcule une fois par ouverture du fil. */
 function edContexte(){
+  if (edCtx && edCtx.commences) return { stats: edStats(), commences: edCtx.commences };
   const commences = {};
   const maintenant = Date.now();
   for (const a of S.animes){
@@ -480,15 +648,30 @@ function edContexte(){
   }
   return { stats: edStats(), commences };
 }
+/** Un fichier qui a echoue trois fois sans jamais se lire n'est plus servi. */
+function edCasse(e){
+  const s = edStats()[e.rel];
+  return !!(s && s.ko >= 3 && !(s.t > 0) && !(s.c > 0));
+}
 /* Un onglet caché n'est pas un regard: on ferme la mesure et on la rouvre au
    retour, sinon une nuit en arrière-plan ferait passer un edit pour un chef
    d'oeuvre. */
+/* La video se met en pause aussi: elle tournait en fond, son compris, et sur
+   le lien chaque tour la retelechargeait. Elle repart au retour si elle
+   tournait. */
+let edRepartir = false;
 addEventListener('visibilitychange', () => {
   if (!ED || ED.hidden || !edCtx) return;
-  if (document.hidden){ edDwellArret(); edStatsEcrire(); }
-  else {
-    const v = edVideo(edCtx.i);
-    if (v && !v.paused) edDwellMarche(v);   // le navigateur n'a pas coupe la lecture
+  const v = edVideo(edCtx.i);
+  if (document.hidden){
+    edDwellArret(); edStatsEcrire();
+    edDwellDepuis = 0;                       // pas d'« impression » pour une nuit en arriere-plan
+    edRepartir = !!(v && !v.paused);
+    if (edRepartir) v.pause();
+  } else {
+    if (edDwellRel) edDwellDepuis = Date.now();
+    if (v && edRepartir) v.play().catch(() => {});
+    edRepartir = false;
     edRetrier();
   }
 });
@@ -506,10 +689,27 @@ addEventListener('visibilitychange', () => {
  */
 const ED_RETRI_PALIER = 15;
 const ED_RETRI_MIN = 8;      // en dessous, la queue est trop courte pour valoir le detour
+/* Le palier franchi ne retrie pas sur-le-champ: le calcul tombait en plein
+   geste, un a-coup tous les 15 edits sur telephone. Il attend la fin du
+   defilement (scrollend), ou un moment calme si le navigateur ne la signale pas. */
+let edRetriDu = false, edRetriT = 0;
+function edRetrierBientot(){
+  edRetriDu = true;
+  clearTimeout(edRetriT);
+  edRetriT = setTimeout(edRetriSiDu, 1500);
+}
+function edRetriSiDu(){
+  clearTimeout(edRetriT);
+  if (edRetriDu && edRetrier() !== false) edRetriDu = false;
+}
 function edRetrier(){
   // le fil d'un episode est fige: on ne rebat pas sa queue
-  if (!edCtx || ED.hidden || edCible !== null || edCtx.episode || edCtx.aimes) return;
-  const depart = edCtx.i + 3;        // i-1 a i+2 sont charges: on les laisse
+  if (!edCtx || ED.hidden || edCtx.episode || edCtx.aimes) return;
+  if (edCible !== null) return false;        // un saut en cours: ce sera pour la fin du defilement
+  /* Au-dela de la place la plus lointaine atteinte, pas de l'edit courant:
+     remonter du 20e au 15e puis franchir le palier remplacait les 18e a 20e,
+     deja vus — en redescendant, ce n'etait plus le meme fil. */
+  const depart = Math.max(edCtx.i, edCtx.iMax || 0) + 3;   // i-1 a i+2 sont charges: on les laisse
   if (depart < 0 || edCtx.list.length - depart < ED_RETRI_MIN) return;
   /* Le tirage porte sur la bibliotheque entiere, pas sur le seul suffixe: les
      moyennes par oeuvre se calculent sur toute la population, sinon une oeuvre
@@ -519,13 +719,12 @@ function edRetrier(){
   let queue = fileEdits(edCtx.list, edVus(), edContexte()).list
                 .filter(e => aRevoir.has(e.rel));
   // depuis une oeuvre, le retri garde les nouveaux debloques devant
-  if (edCtx.priorite) queue = prioriserDebloques(queue, filtrerSpoils(queue).place);
+  if (edCtx.priorite) queue = prioriserDebloques(queue, filtrerSpoils(queue).place, edCtx.depuis);
 
-  const rail = $('#edRail');
   for (let j = 0; j < queue.length; j++){
     const e = queue[j];
     edCtx.list[depart + j] = e;
-    const s = rail.querySelector('[data-i="' + (depart + j) + '"]');
+    const s = edSlides[depart + j];
     if (!s) continue;
     const b = s.querySelector('.ed-cap b'), m = s.querySelector('.ed-meta');
     if (b) b.textContent = e.title;
@@ -534,22 +733,56 @@ function edRetrier(){
     if (defaut) defaut.remove();
   }
 }
-function edSlide(i){ return edCtx ? $('#edRail').querySelector('[data-i="' + i + '"]') : null; }
+/* Les diapos, par place: chercher chacune par querySelector dans un rail de
+   400 diapos coutait 400 x 400 comparaisons a chaque retri. */
+let edSlides = [];
+function edSlide(i){ return edCtx ? edSlides[i] || null : null; }
 function edVideo(i){ const s = edSlide(i); return s ? s.querySelector('video') : null; }
 
-function openEdits(key, depart){
+function openEdits(key){
   const a = S.byKey.get(key);
   if (!a || !a.edits.length) return toast('Aucun edit dans cette série', 'bad');
   edSpoilsVisibles = false;
-  edOuvrir(a.edits, a.title, depart, null, true);
-  edCtx.serie = key;                       // pour l'adresse: #/edits/la-serie
+  edOuvrir(a.edits, a.title, 0, null, true, false, key);
 }
 /** Le fil de la bibliothèque entière: chaque edit annonce son œuvre en haut. */
-function openEditsTous(depart){
+function openEditsTous(){
   const edits = S.animes.flatMap(a => a.edits);
   if (!edits.length) return toast('Aucun edit dans la bibliothèque', 'bad');
   edSpoilsVisibles = false;
-  edOuvrir(edits, 'Tous les edits', depart);
+  edOuvrir(edits, 'Tous les edits', 0);
+}
+/* ------------------------------------------------ garder sa place -----
+ * Chaque ouverture repart du debut, rebattue — c'est voulu. Mais toucher le
+ * nom de l'oeuvre, ouvrir les coups de coeur ou « Annoter » n'est pas quitter
+ * le fil: au retour (bouton retour, « Tout le fil », fermer l'annotation), on
+ * retrouve le meme fil, au meme endroit. Gardé 30 minutes. */
+const ED_GARDE = 30 * 60000;
+let edGarde = null;
+function edGarder(){
+  if (!edCtx || !edCtx.list.length) return;
+  edGarde = { ctx: Object.assign({}, edCtx, { list: edCtx.list.slice(), i: Math.max(0, edCtx.i) }),
+              spoils: edSpoilsVisibles, caches: edCtx.caches || 0, quand: Date.now() };
+}
+/** Rend le fil garde; faux s'il n'y en a pas (ou plus). */
+function edRestaurer(){
+  const g = edGarde;
+  edGarde = null;
+  if (!g || Date.now() - g.quand > ED_GARDE) return false;
+  const vivants = new Set(S.animes.flatMap(a => a.edits.map(e => e.rel)));
+  const list = g.ctx.list.filter(e => vivants.has(e.rel));
+  if (!list.length) return false;
+  if (edCtx) edSuspendre();
+  edSpoilsVisibles = g.spoils;
+  edCtx = Object.assign({}, g.ctx, { list, i: -1 });
+  $('#edSpoil').hidden = !!(edCtx.episode || edCtx.aimes);
+  peindreEntreeAnnoter();
+  ED.hidden = false;
+  document.body.style.overflow = 'hidden';
+  prendreFocus(ED);
+  edRendre(g.caches, Math.min(g.ctx.i, list.length - 1));
+  if (edCtx.aimes) $('#edSub').textContent = fmtCount(list.length, 'coup de cœur', 'coups de cœur');
+  return true;
 }
 /* ------------------------------------------------ coups de coeur ------
  * Un edit aime a ete vu: le fil le renvoie donc loin derriere les nouveaux,
@@ -572,14 +805,16 @@ function edSuspendre(){
 }
 function edBasculerAimes(){
   if (!edCtx || edCtx.episode) return;
-  if (edCtx.aimes){                          // retour au fil, rebattu comme a l'ouverture
+  if (edCtx.aimes){                          // retour au fil qu'on avait, a sa place
     const serie = edCtx.serie;
+    if (edRestaurer()) return;
     edSuspendre();
     if (serie && S.byKey.get(serie)) openEdits(serie); else openEditsTous();
     return;
   }
   const portee = edCtx.tous, serie = edCtx.serie, l = edAimesDe(portee);
   if (!l.length) return toast('Aucun coup de cœur ici pour l’instant : touche le cœur d’un edit', '');
+  edGarder();
   edSuspendre();
   const a = serie && S.byKey.get(serie);
   edSpoilsVisibles = true;
@@ -607,53 +842,72 @@ function paintEdAimes(){
   b.setAttribute('aria-label', b.title);
 }
 /* ------------------------------------------------- sans spoiler -------
- * Un edit montre l'histoire jusqu'a un episode, note dans annoter-edits.html.
+ * Un edit montre l'histoire jusqu'a un episode, pose dans l'ecran Annoter.
  * Tant que cet episode n'est pas vu jusqu'au bout, l'edit reste hors du fil.
- * Un edit pas encore annote compte comme s'il montrait toute la serie: il
- * n'arrive qu'une fois la serie finie. Une oeuvre sans episode n'a rien a
- * gacher. Le bouton en haut a droite les montre tous, le temps d'une
- * ouverture: chaque fil repart protege.
+ * « Vu jusqu'ou » se compte sur la suite principale (les saisons): un film,
+ * un OAV, un special regarde ne devoile que les edits ranges sur lui
+ * (horsSuite, dans 17-reglages). Un edit pas encore annote compte comme s'il
+ * montrait toute la suite principale: il arrive une fois la derniere saison
+ * finie. Un edit deja vu alors qu'il etait permis ne se recache jamais (vus
+ * a 2). Une oeuvre sans episode n'a rien a gacher. Le bouton en haut a droite
+ * les montre tous, le temps d'une ouverture: chaque fil repart protege.
  */
 let edSpoilsVisibles = false;
+/** Chemin court (sous la serie) -> episode, une table par scan. */
+const edParCourt = new WeakMap();
+function episodesParCourt(a){
+  let m = edParCourt.get(a);
+  if (!m){ m = new Map(a.episodes.map(ep => [ep.rel.slice(a.key.length + 1), ep])); edParCourt.set(a, m); }
+  return m;
+}
 function filtrerSpoils(edits){
-  const spoils = spoilMap(), series = new Map();
-  const garder = [], place = new Map();      // edit -> { jusque, vu }: ou il en est, ou on en est
+  const spoils = spoilMap(), series = new Map(), vus = edVus();
+  const garder = [], place = new Map();      // edit -> { jusque, vu, ok }: ou il en est, ou on en est
   let caches = 0;
   for (const e of edits){
     const a = S.byKey.get(e.anime);
     if (!a || !a.episodes.length){ garder.push(e); continue; }
     let s = series.get(a.key);
     if (!s){
-      let vu = -1;
-      for (const ep of a.episodes){ const p = getProgress(ep); if (p && p.done && ep.idx > vu) vu = ep.idx; }
-      const rang = new Map(a.episodes.map(ep => [ep.rel.slice(a.key.length + 1), ep.idx]));
-      s = { vu, rang, fin: a.episodes.length - 1 };
+      const suite = suitePrincipale(a);
+      s = { vu: calculerDernierVu(a), fin: suite[suite.length - 1].idx, eps: episodesParCourt(a), films: aUneSuite(a) };
       series.set(a.key, s);
     }
     const v = spoils[e.rel];
-    // « suite »: plus loin que le dernier episode qu'on a — cache meme la serie
-    // finie. Un episode disparu du disque: on ne sait plus, on suppose le pire.
-    const jusque = v === 'aucun' ? -1 : v === 'suite' ? Infinity
-                 : (v && s.rang.has(v) ? s.rang.get(v) : s.fin);
-
-    place.set(e.rel, { jusque, vu: s.vu });
-    if (jusque <= s.vu) garder.push(e); else caches++;
+    const ep = v && v !== 'aucun' && v !== 'suite' ? s.eps.get(v) : null;
+    let jusque, ok;
+    if (v === 'aucun'){ jusque = -1; ok = true; }
+    // « suite »: plus loin que le dernier episode qu'on a — cache meme la serie finie
+    else if (v === 'suite'){ jusque = Infinity; ok = false; }
+    else if (ep && s.films && horsSuite(ep)){
+      const p = getProgress(ep);             // un film: lui seul le debloque
+      jusque = ep.idx; ok = !!(p && p.done);
+    } else {
+      // pas annote, ou un episode disparu du disque: on suppose toute la suite principale
+      jusque = ep ? ep.idx : s.fin;
+      ok = jusque <= s.vu;
+    }
+    if (!ok && +vus[e.rel] === 2) ok = true;
+    place.set(e.rel, { jusque, vu: s.vu, ok });
+    if (ok) garder.push(e); else caches++;
   }
   return { garder, caches, place };
 }
-/* Depuis la fiche d'une oeuvre, ce que les derniers episodes vus viennent
- * d'ouvrir passe devant: les edits pas encore vus et debloques, du plus avance
- * dans l'histoire au moins avance — l'episode 21 juste regarde d'abord, les
- * « aucun spoil » en dernier, eux etaient la depuis le debut. A episode egal,
- * l'ordre de l'algorithme tient (le tri est stable). Tout le reste suit dans
- * son ordre a lui, y compris ce que le bouton Spoilers montre en plus: un edit
- * encore verrouille ne passe jamais devant. Le fil de toute la bibliotheque,
- * lui, garde l'algorithme seul. */
-function prioriserDebloques(list, place){
+/* Depuis la fiche d'une oeuvre, ce que les episodes vus DEPUIS la derniere
+ * ouverture de son fil ont debloque passe devant, du plus avance dans
+ * l'histoire au moins avance. Avant, c'etait tout ce qui n'etait pas vu et
+ * debloque: une serie finie s'ouvrait toujours sur les edits du dernier
+ * episode, puis de l'avant-dernier, dans un ordre presque fige. `depuis`: le
+ * dernier episode vu a cette ouverture-la (-1 la premiere fois). Le reste
+ * suit l'ordre de l'algorithme, y compris ce que le bouton Spoilers montre en
+ * plus: un edit encore verrouille ne passe jamais devant. Le fil de toute la
+ * bibliotheque, lui, garde l'algorithme seul. */
+function prioriserDebloques(list, place, depuis){
   const vus = edVus(), tete = [], reste = [];
+  const seuil = typeof depuis === 'number' ? depuis : -1;
   for (const e of list){
     const p = place.get(e.rel);
-    if (p && !vus[e.rel] && p.jusque <= p.vu) tete.push(e); else reste.push(e);
+    if (p && p.ok && !vus[e.rel] && p.jusque > seuil) tete.push(e); else reste.push(e);
   }
   tete.sort((x, y) => place.get(y.rel).jusque - place.get(x.rel).jusque);
   return tete.concat(reste);
@@ -684,7 +938,7 @@ function edBasculerSpoils(){
     const deja = new Set(avant.map(e => e.rel));
     const devoiles = edCtx.tous.filter(e => !deja.has(e.rel));
     let suite = fileEdits(avant.slice(i + 1).concat(devoiles), edVus(), edContexte()).list;
-    if (edCtx.priorite) suite = prioriserDebloques(suite, tri.place);
+    if (edCtx.priorite) suite = prioriserDebloques(suite, tri.place, edCtx.depuis);
     list = avant.slice(0, i + 1).concat(suite);
   } else {
     const permis = new Set(tri.garder.map(e => e.rel));
@@ -716,13 +970,13 @@ function edPeindreNom(e){
   const ep = e ? episodeDeLEdit(e) : null, be = $('#edEp');
   if (!be) return;
   if (ep){
-    const t = titreEpisode(ep);
-    be.textContent = nomCourtEpisode(ep) + (/^Épisode\s/.test(t) ? '' : ' — ' + t);
+    const t = titreEpisode(ep), nom = nomCourtEpisode(ep);
+    be.textContent = nom + (/^Épisode\s/.test(t) || nom.endsWith(t) ? '' : ' — ' + t);
     be.dataset.epPage = ep.rel; be.hidden = false;
   } else { be.hidden = true; delete be.dataset.epPage; }
 }
 /* ------------------------------------------------ edits et episodes --
- * L'annotation d'un edit (annoter-edits.html) dit l'episode qu'il montre.
+ * L'annotation d'un edit (l'ecran Annoter) dit l'episode qu'il montre.
  * On s'en sert dans les deux sens: l'episode d'un edit (affiche sous
  * l'oeuvre dans le fil), et les edits d'un episode (sa page, le clic droit). */
 function episodeDeLEdit(e){
@@ -730,10 +984,19 @@ function episodeDeLEdit(e){
   if (!a || !v || v === 'aucun' || v === 'suite') return null;
   return a.episodes.find(x => x.rel === a.key + '/' + v) || null;
 }
+/* Un seul numero partout (fil, annotation, adresse): le rang dans la saison
+   (numeroDans, 18-retour) — le fil disait « Film · Ép. 25 », l'annotation
+   « Film · Ép. 1 ». Un film sans numero se dit par son titre, sauf si
+   l'anti-spoiler le cache. */
 function nomCourtEpisode(ep){
   const a = S.byKey.get(ep.anime);
-  const saison = a && a.seasonList.length > 1 ? seasonLabel(ep.seasonKey) + ' · ' : '';
-  return saison + 'Ép. ' + (ep.ep != null ? ep.ep : ep.idx + 1);
+  if (!a) return 'Ép. ' + (ep.ep != null ? ep.ep : ep.idx + 1);
+  const saison = a.seasonList.length > 1 ? seasonLabel(ep.seasonKey) + ' · ' : '';
+  if (ep.ep == null && horsSuite(ep)){
+    const t = titreEpisode(ep);
+    if (t && !/^Épisode\s/.test(t)) return saison + t;
+  }
+  return saison + 'Ép. ' + numeroDans(ep, a);
 }
 function editsDeLEpisode(ep){
   const a = S.byKey.get(ep.anime);
@@ -741,17 +1004,16 @@ function editsDeLEpisode(ep){
   const court = ep.rel.slice(a.key.length + 1), sp = spoilMap();
   return a.edits.filter(x => sp[x.rel] === court);
 }
-/** Vu jusqu'au bout, lui ou un episode plus loin dans la serie: la meme regle
-    que filtrerSpoils, ses edits ne gachent plus rien. */
+/** Vu jusqu'au bout, lui ou un episode plus loin dans la suite principale: la
+    meme regle que filtrerSpoils, ses edits ne gachent plus rien. Un film ne
+    se debloque qu'en le voyant. */
 function episodeDebloque(ep){
   const a = S.byKey.get(ep.anime);
   if (!a) return true;
-  for (const x of a.episodes){
-    if (x.idx < ep.idx) continue;
-    const p = getProgress(x);
-    if (p && p.done) return true;
-  }
-  return false;
+  const p = getProgress(ep);
+  if (p && p.done) return true;
+  if (aUneSuite(a) && horsSuite(ep)) return false;
+  return ep.idx <= calculerDernierVu(a);
 }
 /** Le fil des edits d'un episode; `depuisRel` pour commencer sur l'un d'eux.
     Un episode pas encore vu ne s'ouvre qu'apres un « Voir quand meme »: ses
@@ -774,19 +1036,38 @@ function openEditsEpisode(rel, depuisRel, quandMeme){
   $('#edSpoil').hidden = true;
 }
 
-function edOuvrir(edits, defaut, depart, garderRel, priorite, fige){
+/** `serie`: le fil d'une oeuvre, depuis sa fiche — ce qui vient d'etre
+    debloque passe devant (prioriserDebloques). */
+function edOuvrir(edits, defaut, depart, garderRel, priorite, fige, serie){
   edPurgerStats();
-  const tous = edits;
-  const tri = filtrerSpoils(edits);
-  if (edSpoilsVisibles){ tri.garder = edits; tri.caches = 0; }
+  // un fichier qui ne se lit jamais n'est plus servi (il reste dans « Annoter »)
+  const tous = fige ? edits : edits.filter(e => !edCasse(e));
+  edCtx = null;                              // edContexte recalcule le suivi des series
+  const ctx = edContexte();
+  const tri = filtrerSpoils(tous);
+  const permis = new Set(tri.garder.map(e => e.rel));
+  if (edSpoilsVisibles){ tri.garder = tous; tri.caches = 0; }
   // fige: l'ordre donne est celui du fil (les coups de coeur, du plus recent)
-  const file = fige ? { list: tri.garder.slice() } : fileEdits(tri.garder, edVus(), edContexte());
-  if (priorite) file.list = prioriserDebloques(file.list, tri.place);
-  edCtx = { list: file.list, i: -1, defaut, tous, priorite: !!priorite };
+  const file = fige ? { list: tri.garder.slice() } : fileEdits(tri.garder, edVus(), ctx);
+  // depuis la fiche: ce que les episodes vus depuis la derniere ouverture ont debloque
+  let depuis = -1, tete = 0;
+  if (priorite){
+    const ouverts = store.get('edouvert', {}) || {};
+    const a = serie && S.byKey.get(serie);
+    if (a && typeof ouverts[serie] === 'number') depuis = ouverts[serie];
+    file.list = prioriserDebloques(file.list, tri.place, depuis);
+    const vus = edVus();
+    tete = file.list.filter(e => { const p = tri.place.get(e.rel); return p && p.ok && !vus[e.rel] && p.jusque > depuis; }).length;
+    if (a){ ouverts[serie] = calculerDernierVu(a); store.set('edouvert', ouverts); }
+  }
+  edCtx = { list: file.list, i: -1, iMax: 0, defaut, tous, priorite: !!priorite, permis, depuis, tete,
+            commences: ctx.commences, caches: tri.caches };
+  if (serie) edCtx.serie = serie;            // pour l'adresse: #/edits/la-serie
   $('#edSpoil').hidden = false;
-  if (typeof peindreEntreeAnnoter === 'function') peindreEntreeAnnoter();   // l'hote: « Annoter »
+  peindreEntreeAnnoter();                    // l'hote: « Annoter »
   ED.hidden = false;
   document.body.style.overflow = 'hidden';
+  prendreFocus(ED);
   const garde = garderRel ? edCtx.list.findIndex(e => e.rel === garderRel) : -1;
   edRendre(tri.caches, garde >= 0 ? garde : depart | 0);
 }
@@ -795,15 +1076,17 @@ function edRendre(caches, start){
   const vus = edVus();
   const neufs = edCtx.list.filter(e => !vus[e.rel]).length;
   const revus = edCtx.list.length - neufs;
+  edCtx.caches = caches;
   paintEdSpoil(caches);
   paintEdAimes();
   edPeindreNom(null);
+  // « en tete » seulement pour ce qui vient d'etre debloque (prioriserDebloques)
+  const tete = edCtx.priorite && edCtx.tete && !edSpoilsVisibles ? edCtx.tete : 0;
   $('#edSub').textContent = fmtCount(edCtx.list.length, 'edit', 'edits') +
-    // « en tete » seulement depuis une oeuvre, ou prioriserDebloques les y met;
-    // le fil global les avantage sans les aligner devant
-    (!revus ? '' : neufs ? ' · ' + neufs + ' nouveau' + (neufs > 1 ? 'x' : '') + (edCtx.priorite ? ' en tête' : '')
-                         : ' · tous déjà vus');
+    (!revus ? '' : neufs ? ' · ' + neufs + ' nouveau' + (neufs > 1 ? 'x' : '') : ' · tous déjà vus') +
+    (tete ? ' · ' + tete + ' juste débloqué' + (tete > 1 ? 's' : '') + ' en tête' : '');
   if (!edCtx.list.length){
+    edSlides = [];
     // tout spoile la suite: le fil s'ouvre quand meme, pour le bouton du haut
     $('#edCount').textContent = '0 / 0';
     $('#edRail').innerHTML = '<section class="ed-slide ed-vide"><div class="ed-bad">' +
@@ -821,6 +1104,7 @@ function edRendre(caches, start){
       '<div class="ed-cap"><b>' + esc(e.title) + '</b>' +
         '<span class="ed-meta">' + esc(edLegende(e, null)) + '</span></div>' +
     '</section>').join('');
+  edSlides = Array.from($('#edRail').children);
   paintEdMute();
   paintEdRate();
   paintEdAime(false);
@@ -828,16 +1112,35 @@ function edRendre(caches, start){
   edObserve();
   edAidePremiereFois();
 }
-/* La premiere fois, on dit comment ca marche: rien ne l'indiquait. */
+/* La premiere fois, on dit comment ca marche: rien ne l'indiquait. Le bouton
+   « ? » du dock la rouvre. Les bords de l'ecran changent d'edit (22 % de
+   chaque cote): un tap a droite pour mettre en pause passait a l'edit suivant
+   sans que rien ne le dise. */
 function edAidePremiereFois(){
   if (store.get('edAide', false)) return;
   store.set('edAide', true);
+  edMontrerAide();
+}
+function edMontrerAide(){
+  if (ED.querySelector('.ed-aide')) return;
+  const doigt = matchMedia('(pointer:coarse)').matches;
   const d = document.createElement('div');
   d.className = 'ed-aide';
-  d.innerHTML = '<div><span class="fleche">↑</span><b>Fais défiler pour l\u2019edit suivant</b>' +
-    '<span>Touche la vidéo pour la mettre en pause, et le cœur pour l\u2019aimer. ' +
-    'Le nom en haut ouvre la fiche de l\u2019œuvre.</span><span style="color:var(--dim)">Touche pour commencer</span></div>';
-  d.addEventListener('pointerdown', (ev) => { ev.preventDefault(); d.remove(); }, { once: true });
+  d.setAttribute('role', 'dialog');
+  d.setAttribute('aria-label', 'Comment marche le fil');
+  d.innerHTML = '<div><span class="fleche" aria-hidden="true">↑</span>' +
+    (doigt
+      ? '<b>Fais défiler pour l\u2019edit suivant</b>' +
+        '<span>Touche le centre pour mettre en pause, un bord pour passer à l\u2019edit d\u2019à côté.</span>' +
+        '<span>Le cœur garde un edit dans tes coups de cœur. Le nom en haut ouvre la fiche de l\u2019œuvre.</span>'
+      : '<b>Molette, ↑ ↓ ou J K pour changer d\u2019edit</b>' +
+        '<span>Clic au centre ou Espace : pause. Clic sur un bord : l\u2019edit d\u2019à côté.</span>' +
+        '<span><kbd>A</kbd> j\u2019aime · <kbd>M</kbd> son · <kbd>+</kbd> <kbd>−</kbd> volume · <kbd>Échap</kbd> fermer</span>') +
+    '<span class="ed-aide-fin">' + (doigt ? 'Touche pour commencer' : 'Une touche ou un clic pour commencer') + '</span></div>';
+  // au doigt, ou a n'importe quelle touche: au clavier, elle restait
+  const fermer = (ev) => { ev.preventDefault(); d.remove(); removeEventListener('keydown', fermer, true); };
+  d.addEventListener('pointerdown', fermer, { once: true });
+  addEventListener('keydown', fermer, true);
   ED.appendChild(d);
 }
 
@@ -846,10 +1149,12 @@ function closeEdits(){
   edDwellFin();
   edStatsEcrire();
   clearTimeout(edCibleT); edCible = null;
-  clearTimeout(edVuT);
+  clearTimeout(edVuT); clearTimeout(edVoisinsT); clearTimeout(edRetriT);
+  edRetriDu = false;
   if (edObs){ edObs.disconnect(); edObs = null; }
   edFree(new Set());
   edCtx = null;
+  edSlides = [];
   /* Vide et remis en haut AVANT d'etre cache. Chrome garde la position d'un
      element qu'on cache et la lui rend quand il reapparait: le fil suivant,
      rebattu, s'ouvrait ainsi 19 ecrans plus bas, sur « 20 / 40 », la ou
@@ -860,6 +1165,7 @@ function closeEdits(){
   ED.hidden = true;
   $('#edProg').style.width = '0';
   document.body.style.overflow = '';
+  rendreFocus();
 }
 /** Le defilement decide de l'edit courant: la diapo la plus visible gagne. */
 function edObserve(){
@@ -876,6 +1182,34 @@ function edObserve(){
   }, { root: rail, threshold: [0, .55, .9] });
   $$('.ed-slide', rail).forEach(el => edObs.observe(el));
 }
+/* Le voisinage qu'on garde branche. Avant: quatre videos en prechargement
+   complet a chaque diapo, ~25 Mo d'un coup, un edit de 205 Mo telecharge en
+   entier sans qu'on le regarde, et l'edit a l'ecran qui demarrait plus
+   lentement. Maintenant: l'edit a l'ecran d'abord; le suivant seulement
+   quand il est pret (ou au bout de 4 s); les deux autres en metadonnees; un
+   seul voisin en economie de donnees ou en 2G/3G; rien au-dela de 30 Mo. */
+const ED_PRECHARGE_MAX = 30 * 1048576;
+function edConnexionLente(){
+  const c = navigator.connection;
+  return !!(c && (c.saveData || /^(slow-2g|2g|3g)$/.test(c.effectiveType || '')));
+}
+function edVoisins(i){
+  const g = new Set([i]);
+  for (const j of edConnexionLente() ? [i + 1] : [i + 1, i - 1, i + 2])
+    if (j >= 0 && j < edCtx.list.length) g.add(j);
+  return g;
+}
+let edVoisinsT = 0;
+function edChargerVoisins(i){
+  clearTimeout(edVoisinsT);
+  if (!edCtx || edCtx.i !== i) return;
+  for (const j of edVoisins(i)){
+    if (j === i) continue;
+    const e = edCtx.list[j];
+    if (!e || e.size > ED_PRECHARGE_MAX) continue;
+    edLoad(j, j === i + 1 ? 'auto' : 'metadata');
+  }
+}
 function edFocus(i){
   if (!edCtx || i < 0 || i >= edCtx.list.length || i === edCtx.i) return;
   edDwellFin();                 // on quitte la diapo precedente: son temps est fige
@@ -885,19 +1219,25 @@ function edFocus(i){
     const e = edCtx && edCtx.list[edCtx.i];
     if (e) edMarquerVu(e.rel);
   }, ED_ATTENTE_VU);
+  edCtx.sens = i < edCtx.i ? -1 : 1;
   edCtx.i = i;
+  edCtx.iMax = Math.max(edCtx.iMax || 0, i);
   edDwellDebut(edCtx.list[i]);
   edPeindreNom(edCtx.list[i]);
   paintEdAime(false);
   $('#edCount').textContent = (i + 1) + ' / ' + edCtx.list.length;
   $('#edProg').style.width = '0';
-  const garde = new Set();
-  for (let j = i - 1; j <= i + 2; j++) if (j >= 0 && j < edCtx.list.length) garde.add(j);
-  edFree(garde);
-  garde.forEach(edLoad);
+  edFree(edVoisins(i));
+  edLoad(i, 'auto');
+  const v = edVideo(i);
+  if (v && v.readyState >= 4) edChargerVoisins(i);
+  else { clearTimeout(edVoisinsT); edVoisinsT = setTimeout(() => edChargerVoisins(i), 4000); }
+  if (v && v.readyState >= 2) edDwellCharge();
   edPlay(i);
-  // un palier franchi: la queue se retrie avec ce qu'on vient d'apprendre
-  if (i > 0 && i % ED_RETRI_PALIER === 0) edRetrier();
+  // revenu sur un edit deja reconnu illisible: on ne s'y arrete pas
+  if (edSlides[i] && edSlides[i].querySelector('.ed-bad:not(.reseau)')) edSauterIllisible(i);
+  // un palier franchi: la queue se retrie avec ce qu'on vient d'apprendre, au repos
+  if (i > 0 && i % ED_RETRI_PALIER === 0) edRetrierBientot();
 }
 function edGo(i, doux){
   if (!edCtx) return;
@@ -911,9 +1251,14 @@ function edGo(i, doux){
 }
 function edStep(d){ if (edCtx) edGo(edCtx.i + d, true); }
 
-async function edLoad(i){
+async function edLoad(i, mode){
   const v = edVideo(i);
-  if (!edCtx || !v || edSrcs.has(i)) return;
+  if (!edCtx || !v) return;
+  if (edSrcs.has(i)){
+    // deja branche en metadonnees: il devient le suivant, ou l'edit a l'ecran
+    if (mode === 'auto' && v.preload !== 'auto') v.preload = 'auto';
+    return;
+  }
   // un jeton par tentative: si le fil defile vite, la reponse qui revient trop
   // tard se voit ecartee au lieu d'ecraser la source en place
   const jeton = {};
@@ -922,12 +1267,10 @@ async function edLoad(i){
   if (edSrcs.get(i) !== jeton){ if (s && s.revoke) s.revoke(); return; }
   if (!s || !edCtx || !v.isConnected){ edSrcs.delete(i); if (s && s.revoke) s.revoke(); return; }
   edSrcs.set(i, s);
-  v.preload = 'auto';
+  v.preload = edCtx.i === i ? 'auto' : (mode || 'metadata');
   // Page en file:// : l'adresse du fichier plutot que le blob:, comme dans le
   // lecteur. Le repli reste arme au cas ou elle serait refusee.
-  const direct = urlDirecte(edCtx.list[i]);
-  v.dataset.replier = direct ? s.url : '';
-  v.src = direct || s.url;
+  edBrancherSource(v, edCtx.list[i], s);
   if (edCtx.i === i) edPlay(i);
 }
 function edFree(garde){
@@ -956,7 +1299,7 @@ function edPlay(i){
   const v = edVideo(i);
   if (!v || !v.getAttribute('src')) return;
   v.muted = edMuted() || edMuetForce;
-  v.volume = edVolumeDe(edCtx.list[i]);
+  edPoserSon(v, edCtx.list[i]);
   v.playbackRate = edRate();
   v.play().catch((err) => {
     /* Seul un refus du navigateur (NotAllowedError: pas encore de geste sur la
@@ -1000,9 +1343,22 @@ function edBasculerAime(){
   s.j = s.j ? 0 : Date.now();
   s.jt = Date.now();                  // l'heure de la decision: la fusion du compte la suit
   edStatsMarquer();
+  edCoeurPartir(e, s);
   paintEdAime(true);
   paintEdAimes();
   toast(s.j ? 'Ajouté à tes coups de cœur' : 'Retiré de tes coups de cœur', s.j ? 'ok' : '');
+}
+/* Les coups de coeur de l'hote suivent d'Opera a l'app et au lien: ils vont
+   aussi dans le bibliotheque.json de la serie (« coeurs_edits », lu par les
+   trois), par la fiche chez soi, par le partage depuis le lien. Un invite
+   garde les siens dans son navigateur et son compte, comme avant. */
+function edCoeurPartir(e, s){
+  if (S.shared){
+    if (!S.estHote) return;
+    const court = e.rel.slice(e.anime.length + 1);
+    fetch('__coeur', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ serie: e.anime, edit: court, j: s.j || 0, jt: s.jt }) }).catch(() => {});
+  } else if (S.canWrite) saveSidecar(e.anime);
 }
 function paintEdAime(anime){
   const b = $('#edJaime');
@@ -1012,7 +1368,7 @@ function paintEdAime(anime){
   b.innerHTML = on ? SVG_COEUR_PLEIN : SVG_COEUR;
   b.classList.toggle('on', on);
   b.setAttribute('aria-pressed', on ? 'true' : 'false');
-  b.setAttribute('aria-label', on ? 'Retirer des coups de coeur' : "J'aime cet edit");
+  b.setAttribute('aria-label', on ? 'Retirer des coups de cœur' : "J'aime cet edit");
   if (anime && on){                      // le rebond, seulement quand on vient d'aimer
     b.classList.remove('bat');
     void b.offsetWidth;
@@ -1021,15 +1377,10 @@ function paintEdAime(anime){
 }
 function paintEdMute(){
   const muet = edMuted() || edMuetForce || edVolume() === 0;
-
   const b = $('#edMute');
   b.innerHTML = muet ? SVG_MUET : SVG_SON;
   b.setAttribute('aria-label', muet ? 'Activer le son' : 'Couper le son');
-  const n = edVolume();
-  $('#edVolFill').style.height = (n * 100) + '%';
-  $('#edVolPct').textContent = Math.round(n * 100);
-  $('#edVolBar').setAttribute('aria-valuenow', Math.round(n * 100));
-  $('#edVolBar').setAttribute('aria-valuetext', muet ? 'coupé' : Math.round(n * 100) + ' %');
+  peindreJauge($('#edVolBar'), edVolume(), muet);
   $('.ed-side .ed-volwrap').classList.toggle('muet', muet);
 }
 
@@ -1039,10 +1390,12 @@ $('#edAimes').addEventListener('click', edBasculerAimes);
 
 $('#edJaime').addEventListener('click', edBasculerAime);
 $('#edMute').addEventListener('click', () => {
+  $('#edHint').hidden = true;
   if (edMuetForce) edMuetForce = false;          // muet impose: ce clic rallume, il ne coupe pas
+  // la jauge tout en bas: rallumer rend le dernier volume, au lieu de basculer un muet invisible
+  else if (edVolume() === 0){ store.set('edMute', false); edPoserVolume(edVolumeAvant()); }
   else store.set('edMute', !edMuted());
   paintEdMute();
-  $('#edHint').hidden = true;
   const v = edCtx ? edVideo(edCtx.i) : null;
   if (v){ v.muted = edMuted(); if (v.paused) v.play().catch(() => {}); }
 });
@@ -1051,44 +1404,17 @@ $('#edMute').addEventListener('click', () => {
 function edPoserVolume(n){
   n = Math.max(0, Math.min(1, n));
   store.set('edVol', n);
+  if (n > 0) store.set('edVolAvant', n);
   if (n > 0 && edMuted()) store.set('edMute', false);
   paintEdMute();
   $('#edHint').hidden = true;
   const v = edCtx ? edVideo(edCtx.i) : null;
-  if (v){ v.muted = edMuted(); v.volume = edVolumeDe(edCtx.list[edCtx.i]); }
+  if (v){ v.muted = edMuted(); edPoserSon(v, edCtx.list[edCtx.i]); }
 }
-/* Le haut de la jauge vaut 1, le bas 0. Comme pour la barre de progression, la
-   capture du pointeur laisse sortir de la pastille en glissant sans perdre la
-   main. */
-function edVolDepuisY(clientY){
-  const r = $('#edVolBar').querySelector('.ed-voltrack').getBoundingClientRect();
-  if (!r.height) return;
-  edPoserVolume(Math.round((1 - (clientY - r.top) / r.height) * 50) / 50);
-}
-const edVolBar = $('#edVolBar');
-edVolBar.addEventListener('pointerdown', (ev) => {
-  ev.preventDefault();
-  edVolBar.setPointerCapture(ev.pointerId);
-  edVolBar.classList.add('open');   // reste ouverte tant qu'on glisse, meme en sortant
-  edVolDepuisY(ev.clientY);
-});
-edVolBar.addEventListener('pointermove', (ev) => {
-  if (edVolBar.hasPointerCapture(ev.pointerId)) edVolDepuisY(ev.clientY);
-});
-['pointerup','pointercancel'].forEach(nom =>
-  edVolBar.addEventListener(nom, () => edVolBar.classList.remove('open')));
-// les fleches, tant que la jauge a le focus: sinon elles font defiler le fil
-$('#edVolBar').addEventListener('keydown', (ev) => {
-  const d = ev.key === 'ArrowUp' ? .05 : ev.key === 'ArrowDown' ? -.05 : 0;
-  if (!d) return;
-  ev.preventDefault(); ev.stopPropagation();
-  edPoserVolume(edVolume() + d);
-});
-// la molette sur le coin du son, sans avoir a viser la jauge
-$('.ed-side .ed-volwrap').addEventListener('wheel', (ev) => {
-  ev.preventDefault();
-  edPoserVolume(edVolume() + (ev.deltaY < 0 ? .05 : -.05));
-}, { passive:false });
+// le haut de la jauge vaut 1, le bas 0 (brancherJauge: glisser, clavier, molette)
+brancherJauge($('#edVolBar'), $('.ed-side .ed-volwrap'), edPoserVolume, edVolume);
+// un navigateur qui ne regle pas le volume, sans Web Audio: la jauge mentirait
+if (!VOLUME_REGLABLE && !(window.AudioContext || window.webkitAudioContext)) $('#edVolBar').hidden = true;
 $('#edRate').addEventListener('click', () => {
   store.set('edRate', ED_RATES[(ED_RATES.indexOf(edRate()) + 1) % ED_RATES.length]);
   paintEdRate();
@@ -1125,10 +1451,14 @@ const edScrubFin = () => {
 $('#edProgBar').addEventListener('pointerup', edScrubFin);
 $('#edProgBar').addEventListener('pointercancel', edScrubFin);
 
-// le defilement fini, le fil redevient libre de suivre le pouce
-$('#edRail').addEventListener('scrollend', () => { clearTimeout(edCibleT); edCible = null; });
+// le defilement fini, le fil redevient libre de suivre le pouce — et le retri peut passer
+$('#edRail').addEventListener('scrollend', () => { clearTimeout(edCibleT); edCible = null; edRetriSiDu(); });
 $('#edRail').addEventListener('click', (ev) => {
   const action = clickAction(ev.clientX / innerWidth, 'ltr');
+  if ((action === 'next' || action === 'prev') && !store.get('edBordVu', false)){
+    store.set('edBordVu', true);
+    toast('Un bord de l’écran passe à l’edit d’à côté ; le centre met en pause');
+  }
   if (action === 'next')      edStep(1);
   else if (action === 'prev') edStep(-1);
   else                        edToggle();
@@ -1159,7 +1489,7 @@ $('#edRail').addEventListener('ended', (ev) => {
   if (nom === 'play'){
     ev.target.playbackRate = edRate();
     // edToggle et la barre d'espace demarrent la video sans passer par edPlay
-    ev.target.volume = edVolumeDe(edCtx && s ? edCtx.list[+s.dataset.i] : null);
+    edPoserSon(ev.target, edCtx && s ? edCtx.list[+s.dataset.i] : null);
   }
   // le chronometre ne suit que la diapo au premier plan: edPlay met les
   // voisines en pause, et leur evenement ne doit pas arreter la mesure
@@ -1167,26 +1497,70 @@ $('#edRail').addEventListener('ended', (ev) => {
     if (nom === 'play') edDwellMarche(ev.target); else edDwellArret();
   }
 }, true));
+/* Un fichier qui ne se lit pas: on le dit, et l'on passe tout seul au
+   suivant au bout de 1,5 s (dans le sens ou l'on allait) — on retombait sur
+   un ecran noir. Apres trois echecs sans jamais s'etre lu, il n'est plus
+   servi (edCasse); l'ecran Annoter le liste, a convertir. */
+function edSauterIllisible(i){
+  setTimeout(() => {
+    const s = edSlide(i);
+    if (edCtx && edCtx.i === i && s && s.querySelector('.ed-bad:not(.reseau)')) edStep(edCtx.sens || 1);
+  }, 1500);
+}
 function edIllisible(s){
-  if (!s || s.querySelector('.ed-bad')) return;
-  const e = edCtx && edCtx.list[+s.dataset.i];
+  if (!s) return;
+  const i = +s.dataset.i;
+  if (s.querySelector('.ed-bad')){              // deja dit: on y revient, on repart
+    if (edCtx && edCtx.i === i) edSauterIllisible(i);
+    return;
+  }
+  const e = edCtx && edCtx.list[i];
   const v = s.querySelector('video');
   // une coupure reseau n'est pas un fichier illisible: on ne le compte pas contre l'edit
   const reseau = !navigator.onLine || (v && v.error && v.error.code === 2);
   if (e && !reseau) edDwellEchec(e.rel);
   s.insertAdjacentHTML('beforeend', reseau
-    ? '<div class="ed-bad">Connexion perdue<br>L\u2019edit reprendra tout seul au retour du réseau</div>'
-    : '<div class="ed-bad">Ce fichier ne se lit pas dans le navigateur' + (e ? '<br>' + esc(e.name) : '') + '</div>');
+    ? '<div class="ed-bad reseau">Connexion perdue<br>L\u2019edit reprendra tout seul au retour du réseau</div>'
+    : '<div class="ed-bad">Ce fichier ne se lit pas dans le navigateur' + (e ? '<br>' + esc(e.name) : '') +
+      '<br><small>On passe au suivant…</small></div>');
+  if (edCtx && edCtx.i === i){
+    edChargerVoisins(i);
+    if (!reseau) edSauterIllisible(i);
+  }
 }
-/* Le reseau revient: les diapos tombees en panne se rechargent, et l'edit
-   en cours repart. Avant, plus rien ne bougeait apres une coupure. */
+/* Le reseau revient: les diapos tombees en panne de reseau se rechargent, et
+   l'edit en cours repart. Un fichier illisible le reste: son message reste,
+   et il n'est pas recompte une fois de plus. */
 addEventListener('online', () => {
   if (!edCtx || ED.hidden || edCtx.i < 0) return;
-  $$('.ed-bad', $('#edRail')).forEach(el => el.remove());
+  $$('.ed-bad.reseau', $('#edRail')).forEach(el => el.remove());
   edFree(new Set());
-  for (let j = edCtx.i - 1; j <= edCtx.i + 2; j++) if (j >= 0 && j < edCtx.list.length) edLoad(j);
+  edLoad(edCtx.i, 'auto');
+  clearTimeout(edVoisinsT); edVoisinsT = setTimeout(() => edChargerVoisins(edCtx && edCtx.i), 1500);
   edPlay(edCtx.i);
 });
+/* L'edit a l'ecran attend le reseau (le lien, en 4G): une roue au milieu,
+   apres 400 ms pour ne pas clignoter a chaque petit trou. */
+let edAttenteT = 0;
+$('#edRail').addEventListener('waiting', (ev) => {
+  if (!edCtx || ev.target !== edVideo(edCtx.i)) return;
+  clearTimeout(edAttenteT);
+  const s = ev.target.closest('.ed-slide');
+  edAttenteT = setTimeout(() => { if (s && !ev.target.paused) s.classList.add('attend'); }, 400);
+}, true);
+['playing', 'canplay', 'pause', 'emptied', 'error'].forEach(t => $('#edRail').addEventListener(t, (ev) => {
+  const s = ev.target.closest && ev.target.closest('.ed-slide');
+  if (!s) return;
+  if (edCtx && ev.target === edVideo(edCtx.i)) clearTimeout(edAttenteT);
+  s.classList.remove('attend');
+}, true));
+// l'edit a l'ecran est pret: le suivant peut se charger, et le zapper devient un refus
+$('#edRail').addEventListener('canplaythrough', (ev) => {
+  if (edCtx && ev.target === edVideo(edCtx.i)) edChargerVoisins(edCtx.i);
+}, true);
+$('#edRail').addEventListener('loadeddata', (ev) => {
+  if (edCtx && ev.target === edVideo(edCtx.i)) edDwellCharge();
+}, true);
 
 $('#edRail').addEventListener('error', (ev) => {
   const v = ev.target;
@@ -1212,15 +1586,20 @@ $('#edRail').addEventListener('loadedmetadata', (ev) => {
 }, true);
 
 rendreFocusApresClic(ED);
+$('#edAideBtn').addEventListener('click', (ev) => { ev.stopPropagation(); edMontrerAide(); });
 addEventListener('keydown', (ev) => {
   if (ED.hidden || ev.ctrlKey || ev.metaKey || ev.altKey || ev.target.matches('input,textarea,select')) return;
   if (ev.key === ' ' && ev.target.closest('button,[role=slider]')) return;
+  if (ev.key === '?'){ ev.preventDefault(); edMontrerAide(); return; }
 
   const k = ev.key.toLowerCase();
   if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight' || k === 'j'){ ev.preventDefault(); edStep(1); }
   else if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft' || k === 'k'){ ev.preventDefault(); edStep(-1); }
   else if (k === ' '){ ev.preventDefault(); edToggle(); }
   else if (k === 'm'){ $('#edMute').click(); }
+  // le volume au clavier, comme dans l'annotation (les fleches changent d'edit ici)
+  else if (ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd'){ ev.preventDefault(); edPoserVolume(edVolume() + .05); }
+  else if (ev.key === '-' || ev.key === '_' || ev.code === 'NumpadSubtract'){ ev.preventDefault(); edPoserVolume(edVolume() - .05); }
   else if (k === 'a'){ ev.preventDefault(); edBasculerAime(); }
   else if (k === 'escape'){ closeEdits(); }
 });

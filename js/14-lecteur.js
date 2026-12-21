@@ -27,7 +27,7 @@ const NOM_LANGUE = { fr:'Français', en:'Anglais', de:'Allemand', es:'Espagnol',
                      uk:'Ukrainien' };
 function nomLangue(code, rang){
   const c = String(code || '').toLowerCase();
-  const n = NOM_LANGUE[c.slice(0,2)] || (c ? c.toUpperCase() : 'Piste');
+  const n = c === 'und' ? 'Sous-titres' : NOM_LANGUE[c.slice(0,2)] || (c ? c.toUpperCase() : 'Piste');
   return rang > 1 ? n + ' (' + rang + ')' : n;
 }
 /** Deuxieme piste de meme langue: « Français (2) » plutot que deux « Français ». */
@@ -54,34 +54,85 @@ function altStop(){
   altLang = null;
   V.muted = false;
 }
-/** Recale la piste sur l'image. Au-dela d'un quart de seconde, on l'entend. */
+/** Recale la piste sur l'image. Au-dela d'un quart de seconde, on l'entend.
+    Hors calage force, seulement quand l'ecart tient depuis deux releves et que
+    la piste a de quoi jouer: chaque deplacement relance une requete et un
+    silence, et sur le partage le son hachait a force d'etre recale. */
+let altEcarts = 0;
 function altCaler(force){
   if (!altLang || !A.src) return;
-  if (force || Math.abs(A.currentTime - V.currentTime) > 0.25){
+  const ecart = Math.abs(A.currentTime - V.currentTime) > 0.25;
+  altEcarts = ecart ? altEcarts + 1 : 0;
+  if (force || (altEcarts >= 2 && A.readyState >= 3)){
+    altEcarts = 0;
     try { A.currentTime = V.currentTime; } catch(e){}
   }
 }
-async function altChoisir(cote){
+/* La piste a cote suit l'image: relancee si elle s'est arretee (fin du
+   fichier puis retour en arriere, refus passager), rechargee si elle a fini
+   — apres la fin, Chromium peut ne plus rendre le son d'un element (voir
+   relancerEdit dans 13-fil-edits.js). */
+function altSurveiller(){
+  /* Une pause « technique » qui ne finit pas (la piste mise en pause entre-temps,
+     ou prete sans l'avoir dit): l'image repart; apres 12 s, la piste trop
+     lente est abandonnee pour la version originale. */
+  if (pauseTechnique && altLang){
+    if (A.paused || A.readyState >= 3){ pauseTechnique = false; V.play().catch(() => {}); }
+    else if (Date.now() - pauseTechniqueDepuis > 12000){ pauseTechnique = false; altEchec('trop lente'); V.play().catch(() => {}); }
+    return;
+  }
+  altCaler(false);
+  if (!altLang || !A.src || V.paused) return;
+  if (A.ended && V.currentTime < (A.duration || 0) - 0.5){
+    const n = altN;
+    A.load();
+    A.addEventListener('loadedmetadata', () => { if (n === altN){ altCaler(true); A.play().catch(() => {}); } }, { once:true });
+  } else if (A.paused && !A.ended && A.readyState >= 2) A.play().catch(() => {});
+}
+/* La piste ne vient pas (introuvable, codec que le navigateur ne lit pas, lecture
+   refusee): on rend le son de la video et on le dit — avant, la video etait
+   coupee d'office et l'on restait dans le silence. */
+function altEchec(raison){
+  if (!altLang) return;
+  const nom = nomLangue(altLang);
+  altChoisir(null, true);
+  toast('Piste « ' + nom + ' » ' + raison + ' : retour à la version originale', 'bad');
+}
+A.addEventListener('error', () => { if (altLang && A.getAttribute('src')) altEchec('illisible'); });
+/* iPhone: un element audio ne demarre que dans le geste de l'utilisateur.
+   Le clic du menu l'« amorce » tout de suite, avant meme que la piste arrive. */
+function amorcerAudio(){
+  try { const p = A.play(); if (p) p.catch(() => {}); A.pause(); } catch(e){}
+}
+/* `auto`: la langue retenue reprise a l'ouverture d'un episode (ne change pas
+   le choix enregistre). Le choix vaut pour la serie: « aud.<serie> ». */
+async function altChoisir(cote, auto){
   const vol = sortie().volume, muet = sortie().muted;
   altStop();
+  if (!auto && S.current){
+    if (cote) store.set('aud.' + S.current.anime, cote.lang);
+    else store.del('aud.' + S.current.anime);
+  }
   if (cote){
     const n = altN;
     const s = await srcOf(cote);
     if (n !== altN){ if (s && s.revoke) s.revoke(); return; }   // autre choix entre-temps
-    if (!s) return toast('Piste audio introuvable', 'bad');
+    if (!s){ V.volume = vol; V.muted = muet; paintVol(); return toast('Piste audio introuvable : retour à la version originale', 'bad'); }
     altRevoke = s.revoke; altLang = cote.lang;
     A.src = s.url; A.load();
     A.playbackRate = V.playbackRate;
-    V.muted = true;                       // la video ne fournit plus que l'image
-    /* Caler et lancer une fois la duree connue: avant, le calage tombait
-       dans le vide et l'on entendait jusqu'a une seconde de decalage. */
+    /* La video ne se tait qu'une fois la piste prete a jouer (et calee): un
+       fichier qui ne vient pas ne laisse plus l'image muette. */
     const partir = () => {
       if (n !== altN) return;
+      V.muted = true;                     // la video ne fournit plus que l'image
+      A.volume = vol; A.muted = muet;
       altCaler(true);
-      if (!V.paused) A.play().catch(() => {});
+      if (!V.paused) A.play().catch((e) => { if (n === altN && e && e.name !== 'AbortError') altEchec('refusée par le navigateur'); });
+      paintVol();
     };
-    if (A.readyState >= 1) partir(); else A.addEventListener('loadedmetadata', partir, { once:true });
-    altT = setInterval(() => altCaler(false), 1000);
+    if (A.readyState >= 3) partir(); else A.addEventListener('canplay', partir, { once:true });
+    altT = setInterval(altSurveiller, 1000);
   }
   sortie().volume = vol;
   sortie().muted = muet;
@@ -89,11 +140,23 @@ async function altChoisir(cote){
   $('#pAudio').classList.toggle('marque', !!altLang);
   buildAudMenu();
 }
+/* Une attente de la piste met l'image en pause « technique », le temps qu'elle
+   rattrape: ni icone pause, ni sauvegarde, et l'image repart seule. */
+let pauseTechnique = false, pauseTechniqueDepuis = 0;
+A.addEventListener('waiting', () => {
+  if (!altLang || V.paused || pauseTechnique) return;
+  pauseTechnique = true; pauseTechniqueDepuis = Date.now();
+  V.pause();
+});
+A.addEventListener('playing', () => {
+  if (pauseTechnique){ pauseTechnique = false; V.play().catch(() => {}); }
+});
 V.addEventListener('play',       () => { if (altLang){ altCaler(true); A.play().catch(()=>{}); } });
-V.addEventListener('pause',      () => { if (altLang) A.pause(); });
+V.addEventListener('pause',      () => { if (altLang && !pauseTechnique) A.pause(); });
 V.addEventListener('seeked',     () => altCaler(true));
 V.addEventListener('ratechange', () => { if (altLang) A.playbackRate = V.playbackRate; });
-V.addEventListener('waiting',    () => { if (altLang) A.pause(); });
+// l'image attend: la piste aussi — sauf si c'est elle qu'on attend deja
+V.addEventListener('waiting',    () => { if (altLang && !pauseTechnique) A.pause(); });
 V.addEventListener('playing',    () => { if (altLang){ altCaler(true); A.play().catch(()=>{}); } });
 
 function buildAudMenu(){
@@ -106,8 +169,11 @@ function buildAudMenu(){
       (altLang === p.c.lang ? ' class="on"' : '') + '>' + esc(p.label) + '</button>').join('');
   $$('[data-aud]', $('#audMenu')).forEach(b => b.addEventListener('click', () => {
     const i = +b.dataset.aud;
+    if (i >= 0) amorcerAudio();
     altChoisir(i < 0 ? null : pistes[i].c);
   }));
+  $('#pAudio').setAttribute('aria-expanded', String(!$('#audMenu').hidden));
+  $$('[data-aud]', $('#audMenu')).forEach(b => { b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(b.classList.contains('on'))); });
 }
 function buildSubMenu(){
   const pistes = [...V.textTracks];
@@ -130,10 +196,22 @@ function buildSubMenu(){
     stVoulue = i < 0 ? '' : (pistes[i].language || '');
     pistes.forEach((t,k) => { t.mode = k === i ? modeAllume() : 'disabled'; });
     suivrePiste(i < 0 ? null : pistes[i]);
-    store.set('sublang', stVoulue);
+    retenirSousTitres(stVoulue);
     $('#pSubs').classList.toggle('marque', i >= 0);
     buildSubMenu();
   }));
+  $('#pSubs').setAttribute('aria-expanded', String(!$('#subMenu').hidden));
+  $$('[data-sub]', $('#subMenu')).forEach(b => { b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(b.classList.contains('on'))); });
+}
+/* Le choix vaut pour la serie (des sous-titres incrustes d'un cote, de la VO
+   de l'autre), et devient la valeur des series qui n'en ont pas encore. */
+function retenirSousTitres(l){
+  if (S.current) store.set('sublang.' + S.current.anime, l);
+  store.set('sublang', l);
+}
+function sousTitresRetenus(ep){
+  const l = store.get('sublang.' + ep.anime, null);
+  return l !== null ? l : store.get('sublang', null);
 }
 /* La touche C: eteint les sous-titres, ou rallume ceux d'avant — a defaut le
    francais complet de l'episode, a defaut la premiere piste. */
@@ -144,7 +222,7 @@ function basculerSousTitres(){
   const existe = (l) => l && pistes.some(t => t.language === l);
   if (existe(stVoulue)){ stAvant = stVoulue; stVoulue = ''; }
   else stVoulue = [stAvant, stFrancais, pistes[0].language].find(existe) || '';
-  store.set('sublang', stVoulue);
+  retenirSousTitres(stVoulue);
   appliquerSousTitres();
   const p = pistes.find(t => stVoulue && t.language === stVoulue);
   osd(p ? 'Sous-titres : ' + (p.label || nomLangue(p.language)) : 'Sous-titres désactivés');
@@ -180,17 +258,34 @@ function appliquerSousTitres(){
    va pas, Chrome reprend la main. */
 const CUES = $('#pCues');
 let pisteAffichee = null;
-function modeAllume(){ return document.pictureInPictureElement === V ? 'showing' : 'hidden'; }
+/* Le mini-lecteur et le plein ecran de l'iPhone (celui de la video, pas de la
+   page): notre calque n'y va pas, Chrome ou Safari dessinent eux-memes. */
+function modeAllume(){
+  return document.pictureInPictureElement === V || V.webkitDisplayingFullscreen ? 'showing' : 'hidden';
+}
+/* Les repliques prevues en haut de l'ecran (panneaux, chansons) ont leur
+   propre calque: empilees avec les dialogues, les deux devenaient illisibles. */
+const CUES_HAUT = document.createElement('div');
+CUES_HAUT.className = 'pcues pcues-haut';
+CUES_HAUT.setAttribute('aria-hidden', 'true');
+CUES.after(CUES_HAUT);
+function enHaut(c){
+  if (typeof c.line !== 'number') return false;
+  return c.snapToLines ? c.line >= 0 && c.line < 4 : c.line <= 20;
+}
 function rendreReplique(){
   CUES.textContent = '';
+  CUES_HAUT.textContent = '';
   const t = pisteAffichee;
   if (!t || !t.activeCues) return;
   for (const c of t.activeCues){
     const l = document.createElement('div');
     l.appendChild(c.getCueAsHTML ? c.getCueAsHTML() : document.createTextNode(c.text));
-    CUES.appendChild(l);
+    (enHaut(c) ? CUES_HAUT : CUES).appendChild(l);
   }
 }
+V.addEventListener('webkitbeginfullscreen', () => appliquerSousTitres());
+V.addEventListener('webkitendfullscreen', () => appliquerSousTitres());
 function suivrePiste(t){
   if (pisteAffichee !== t){
     if (pisteAffichee) pisteAffichee.removeEventListener('cuechange', rendreReplique);
@@ -252,8 +347,28 @@ matchMedia('(orientation:landscape)').addEventListener('change', () => {
     placerSousTitres(posDefaut());
   });
 })();
-/** Les <track> d'un episode, avec la langue retenue la derniere fois. */
-async function poserSousTitres(ep){
+/* Un .srt ou un .ass ne sert que s'il n'y a pas de .vtt de la meme langue
+   pour l'episode: le .vtt, fait expres pour le navigateur, passe devant. */
+function pistesSousTitres(ep){
+  const l = ep.subs || [];
+  const vtt = new Set(l.filter(c => extOf(c.name || c.rel) === 'vtt').map(c => c.lang));
+  return l.filter(c => extOf(c.name || c.rel) === 'vtt' || !vtt.has(c.lang));
+}
+/** Le texte d'une piste de sous-titres, lu sur le disque ou par le partage. */
+async function texteSousTitres(c){
+  if (c.ref && c.ref.kind === 'url'){
+    const r = await fetch(c.ref.url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return decoderSousTitres(await r.arrayBuffer());
+  }
+  const f = await fileOf(c);
+  if (!f) throw new Error('introuvable');
+  return decoderSousTitres(await f.arrayBuffer());
+}
+/** Les <track> d'un episode, avec la langue retenue la derniere fois.
+    `force`: la langue a allumer pour cette ouverture (une replique trouvee
+    dans les dialogues s'ouvre avec les sous-titres ou on l'a trouvee). */
+async function poserSousTitres(ep, force){
   /* Eteindre avant de retirer: Chrome garde a l'ecran la derniere replique
      d'une piste qu'on enleve allumee, et l'episode suivant demarrait avec. */
   [...V.textTracks].forEach(t => { t.mode = 'disabled'; });
@@ -267,10 +382,11 @@ async function poserSousTitres(ep){
      que les passages forces (quelques lignes). Selon les episodes de Game of
      Thrones, la complete s'appelle « fr » ou « fr2 », d'ou la taille plutot
      que le nom. */
-  const retenue = store.get('sublang', null);
+  const retenue = sousTitresRetenus(ep);
   let francais = '', poids = -1, nb = 0;
   stVoulue = retenue !== null ? retenue : '';
-  for (const { c, label } of numeroter(ep.subs || [])){
+  for (const { c, label } of numeroter(pistesSousTitres(ep))){
+    const ext = extOf(c.name || c.rel);
     /* Un .vtt sert par le reseau (bibliotheque partagee) se lit a
        son adresse: meme origine que la page, <track> l'accepte sans
        CORS. fileOf() n'ouvre que des fichiers locaux — sans ce
@@ -278,7 +394,15 @@ async function poserSousTitres(ep){
        sous-titres restait eteint pour les series dont la video
        n'embarque pas de piste. */
     let url, taille = c.size || 0;
-    if (c.ref && c.ref.kind === 'url'){
+    if (ext !== 'vtt'){
+      // converti en memoire: une piste illisible est sautee, les autres restent
+      try {
+        const vtt = versVtt(await texteSousTitres(c), ext);
+        url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+        subUrls.push(url);
+        taille = taille || vtt.length;
+      } catch(e){ console.warn('Sous-titres illisibles :', c.rel || label, e); continue; }
+    } else if (c.ref && c.ref.kind === 'url'){
       url = c.ref.url;
     } else {
       const f = await fileOf(c);
@@ -307,6 +431,7 @@ async function poserSousTitres(ep){
     if (!langs.includes(retenue))
       stVoulue = langs.find(l => String(l).slice(0, 2) === String(retenue).slice(0, 2)) || francais || '';
   }
+  if (force && (ep.subs || []).some(c => c.lang === force)) stVoulue = force;
   stFrancais = francais;
   $('#pSubs').hidden = !nb;
   appliquerSousTitres();
@@ -330,20 +455,38 @@ let suiteRefusee = false;
    sinon la video d'un episode sous le nom d'un autre — et la progression
    allait a la mauvaise cle. closePlayer prend un numero aussi. */
 let ouverturePlayer = 0;
-async function openPlayer(ep){
+/* `opts.a`: la seconde ou commencer (une replique trouvee dans les
+   dialogues), a la place de la reprise. `opts.st`: la langue de sous-titres
+   a allumer pour cette fois, sans changer celle retenue. */
+async function openPlayer(ep, opts){
+  opts = opts || {};
   const jeton = ++ouverturePlayer;
   const perime = () => jeton !== ouverturePlayer;
   const a = S.byKey.get(ep.anime);
   S.current = ep;
+  brancherSessionMedia(true);
   majSessionMedia(ep);
 
   S.queue = a ? a.episodes : [ep];
+  const dejaOuvert = !P.hidden;
   P.hidden = false;
+  // la tuile cliquee rend le focus: sinon Espace la recliquait derriere le lecteur
+  if (!dejaOuvert) prendreFocus(P);
+  // d'un episode a l'autre, l'adresse suit (F5 rouvrait l'episode d'avant)
+  else if (typeof synchroniser === 'function') synchroniser();
   document.body.style.overflow = 'hidden';
   $('#pErr').hidden = true;
   $('#pTitle').textContent = (a ? a.title : ep.anime);
   $('#pSub').textContent = [seasonLabel(ep.seasonKey), ep.title, fmtSize(ep.size)].filter(Boolean).join(' · ');
   suiteRefusee = false;
+  finAtteinte = false;
+  segSaute = { intro:false, fin:false };
+  arriveeParSaut = null;
+  lectureFin = 0; dernierReleve = null; dureeTs = null;
+  if (typeof bilanNouvelleSeance === 'function') bilanNouvelleSeance();   // relancer un episode, c'est le revoir
+  derniereBonne = 0; reprisesAuto = 0; pauseTechnique = false;
+  attenteFin();
+  diagnostic.fait = false;
   hideNext();
   hideSkip();
   segInside = { intro:false, fin:false };
@@ -354,15 +497,22 @@ async function openPlayer(ep){
   altStop();
   $('#pAudio').hidden = !(ep.auds && ep.auds.length);
   $('#pAudio').classList.remove('marque');
-  await poserSousTitres(ep);
+  await poserSousTitres(ep, opts.st);
   if (perime()) return;
   const src = await srcOf(ep);
   if (perime()){ if (src && src.revoke) src.revoke(); return; }
-  if (!src) return playerError('Fichier introuvable', 'Le fichier a peut-être été déplacé. Relance un scan du dossier.');
+  if (!src) return estInvite()
+    ? playerError('Épisode indisponible', 'Cet épisode n’est pas disponible pour le moment. Préviens la personne qui partage.', actionSuivant())
+    : playerError('Fichier introuvable', 'Le fichier a peut-être été déplacé. Relance un scan du dossier.');
   S.srcUrl = src.url;
   S.srcRevoke = src.revoke;
 
-  if (ep.play === 'ts'){ await playTS(src.url, ep); if (perime()) return; }
+  if (ep.play === 'ts'){
+    await playTS(src.url, ep); if (perime()) return;
+    // le decodeur des .ts ne sait pas se deplacer dans un fichier: autant le dire
+    osd('Fichier .ts : pas de reprise ni de saut', true);
+    setTimeout(() => { if (S.current === ep) osd(''); }, 3500);
+  }
   else {
     const direct = urlDirecte(ep);
     S.replier = direct ? src.url : null;
@@ -375,7 +525,8 @@ async function openPlayer(ep){
   const p = getProgress(ep);
   // reprendre ou l'on s'etait arrete, meme sur un episode deja vu; arrive au
   // bout (les 15 dernieres secondes), on repart du debut
-  const seekTo = p && p.t > 20 && (!p.d || p.t < p.d - 15) ? p.t : 0;
+  const seekTo = isFinite(opts.a) && opts.a > 0 ? opts.a
+               : p && p.t > 20 && (!p.d || p.t < p.d - 15) ? p.t : 0;
 
   const start = () => {
     if (S.current !== ep) return;                 // un autre épisode a été lancé entre-temps
@@ -387,6 +538,15 @@ async function openPlayer(ep){
 
   V.volume = store.get('vol', 1);
   A.volume = V.volume;
+  // le son coupe reste coupe d'un episode a l'autre (la nuit, il revenait a fond)
+  V.muted = !!store.get('muet', false);
+  // la langue choisie pour cette serie, si l'episode l'a (« en2 » vaut pour « en »)
+  const voulue = store.get('aud.' + ep.anime, null);
+  if (voulue && ep.auds && ep.auds.length){
+    const piste = ep.auds.find(c => c.lang === voulue) ||
+                  ep.auds.find(c => String(c.lang).slice(0, 2) === String(voulue).slice(0, 2));
+    if (piste) altChoisir(piste, true);
+  }
   V.playbackRate = store.get('rate', 1);
   $('#pRate').textContent = (V.playbackRate + '').replace('.',',') + '×';
   $('#pVol').value = V.volume;
@@ -416,20 +576,27 @@ function closePlayer(){
   P.hidden = true;
   document.body.style.overflow = '';
   clearTimeout(nextT);
+  attenteFin();
+  // les touches media du clavier et du casque reviennent au reste de la page
+  brancherSessionMedia(false);
   if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});
   render();
+  // un episode regarde: le moment de proposer un compte (une fois, s'il y a lieu)
+  if (store.keys().some(k => /^pg\./.test(k))){
+    if (S.shared) protegerStockage();
+    if (typeof inviterCompte === 'function') inviterCompte();
+  }
+  rendreFocus();
 }
 
 /* ---- lecture des .ts via mpegts.js (chargé seulement si nécessaire) - */
-const TS_SRC = [
-  'assets/mpegts.js',
-  'https://cdn.jsdelivr.net/npm/mpegts.js@1.8.0/dist/mpegts.js',
-  'https://unpkg.com/mpegts.js@1.8.0/dist/mpegts.js'
-];
+const TS_SRC = ['assets/mpegts.js'];
 /* assets/mpegts.js est dans le depot (1.8.0, licence Apache 2.0 a cote):
-   le lecteur n'a plus besoin d'internet pour un .ts. Les CDN restent en
-   repli. Une source qui ne repond pas en 15 s passe la main a la suivante,
-   au lieu de laisser le sablier tourner. */
+   le lecteur n'a pas besoin d'internet pour un .ts. Les copies des CDN ne
+   servent plus de repli: un script venu d'ailleurs, sans empreinte, aurait eu
+   tous les droits de la page (et la politique du partage le refuse). Une
+   source qui ne repond pas en 15 s abandonne, au lieu de laisser le sablier
+   tourner. */
 function loadScript(src, delai){
   return new Promise((res, rej) => {
     const s = document.createElement('script');
@@ -466,12 +633,17 @@ async function playTS(url, ep){
   if (!ok) return tsFallback(ep);
   if (S.current !== ep) return;
   try {
+    /* Le demultiplexage dans un worker, sur le partage (en file://, son URL blob:
+       peut etre refusee): l'interface ne saccade plus pendant la lecture. */
     const player = window.mpegts.createPlayer(
       { type:'mpegts', isLive:false, url },
-      { enableWorker:false, lazyLoad:false, autoCleanupSourceBuffer:true, fixAudioTimestampGap:true }
+      { enableWorker: /^https?:$/.test(location.protocol), lazyLoad:false, autoCleanupSourceBuffer:true, fixAudioTimestampGap:true }
     );
     S.tsPlayer = player;
-    player.on(window.mpegts.Events.ERROR, () => tsFallback(ep, true));
+    S.tsInfo = null;
+    // les codecs du fichier: la commande proposee en cas d'echec en depend
+    player.on(window.mpegts.Events.MEDIA_INFO, (info) => { S.tsInfo = info || null; });
+    player.on(window.mpegts.Events.ERROR, (type, detail) => tsFallback(ep, true, [type, detail].filter(Boolean).join(' · ')));
     player.attachMediaElement(V);
     player.load();
     $('#pErr').hidden = true;
@@ -481,19 +653,56 @@ async function playTS(url, ep){
 }
 /* `decode`: le decodeur est la mais ce fichier lui resiste — ce n'est pas
    une affaire de connexion. */
-function tsFallback(ep, decode){
-  if (S.current !== ep || P.hidden) return;
+/* La commande ffmpeg qui rend un fichier lisible: une recopie quand seul le
+   conteneur gene, le son seul en AAC quand c'est lui (AC-3, DTS...), l'image
+   en H.264 pour du MPEG-2 (enregistrement tele). Entre apostrophes, comme
+   PowerShell les lit: rien n'y est interprete — entre guillemets, un nom
+   piege ($(...), `) faisait executer du code a qui collait la commande. */
+function commandeFfmpeg(ep, codecs){
   const name = ep.rel.split('/').pop();
-  const cmd = 'ffmpeg -i "' + ep.rel + '" -c copy "' + baseOf(name) + '.mp4"';
+  const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+  const v = String((codecs && codecs.video) || '').toLowerCase(), a = String((codecs && codecs.audio) || '').toLowerCase();
+  const image = /mpeg-?2|mp2v|h262|vc-?1/.test(v) ? '-c:v libx264 -crf 18' : '-c:v copy';
+  const son = !a || /aac|mp4a|opus/.test(a) ? '-c:a copy' : '-c:a aac -b:a 192k';
+  const opts = image === '-c:v copy' && son === '-c:a copy' ? '-c copy' : image + ' ' + son;
+  return { cmd: 'ffmpeg -i ' + q(ep.rel) + ' ' + opts + ' ' + q(baseOf(name) + '.mp4'), recopie: opts === '-c copy' };
+}
+/* Ce qu'un invite peut faire d'une erreur: rien sur le fichier, mais passer a
+   la suite. Les consignes (scan, conversion, commande) sont pour l'hote. */
+/* La premiere fois qu'un episode a ete regarde sur un lien, la page demande au
+   navigateur de ne pas effacer son stockage (Safari le fait apres 7 jours sans
+   visite, Android quand la place manque): sans compte, c'est toute la
+   progression. Chrome repond sans rien montrer, Firefox peut demander. */
+function protegerStockage(){
+  if (protegerStockage.fait || !/^https?:$/.test(location.protocol)) return;
+  protegerStockage.fait = true;
+  try {
+    if (navigator.storage && navigator.storage.persist)
+      navigator.storage.persisted().then(oui => oui || navigator.storage.persist()).catch(() => {});
+  } catch(e){}
+}
+function estInvite(){ return !!S.shared && !S.estHote; }
+function actionSuivant(){
+  return nextEpisode() ? [['Épisode suivant', () => playNext(true)]] : [];
+}
+function tsFallback(ep, decode, detail){
+  if (S.current !== ep || P.hidden) return;
+  if (estInvite()) return playerError('Lecture impossible ici',
+    'Ce fichier ne se lit pas dans un navigateur. Préviens la personne qui partage : elle peut le convertir.', actionSuivant());
+  const info = S.tsInfo || {};
+  const { cmd, recopie } = commandeFfmpeg(ep, { video: info.videoCodec, audio: info.audioCodec });
   $('#pErr').hidden = false;
   $('#pErrBox').innerHTML =
     '<h3>Ce .ts ne peut pas être lu ici</h3>' +
     (decode
       ? '<p>Le décodeur d\'appoint n\'arrive pas à lire ce fichier.<br>'
       : '<p>Le MPEG-TS n\'est pas décodé nativement par les navigateurs, et le décodeur d\'appoint n\'a pas pu être chargé.<br>') +
-    'Convertis-le en .mp4 — c\'est une simple recopie, sans perte de qualité ni ré-encodage :</p>' +
+    (recopie ? 'Convertis-le en .mp4 — c\'est une simple recopie, sans perte de qualité ni ré-encodage :'
+             : 'Convertis-le en .mp4 (son codec n\'est pas lu par les navigateurs : il faut le réencoder) :') +
+    ' depuis le dossier <code>videos</code>, ou avec <b>Convertir-Video.bat</b>.</p>' +
     '<div class="cmd"><code>' + esc(cmd) + '</code><button class="btn btn-ghost" id="cpCmd">Copier</button></div>' +
-    '<p style="font-size:.85rem">Il se lit aussi tel quel dans VLC ou MPV.</p>' +
+    '<p style="font-size:.85rem">Il se lit aussi tel quel dans VLC ou MPV.' +
+    (detail ? '<br><span style="opacity:.6">' + esc(detail) + '</span>' : '') + '</p>' +
     '<button class="btn btn-ghost" id="errBack">Retour</button>';
   const cp = $('#cpCmd');
   cp && cp.addEventListener('click', () => {
@@ -502,11 +711,31 @@ function tsFallback(ep, decode){
   const bk = $('#errBack');
   bk && bk.addEventListener('click', closePlayer);
 }
-function playerError(title, msg){
+/* `actions`: des boutons en plus de « Retour » — [libelle, que faire]. */
+function playerError(title, msg, actions){
   $('#pErr').hidden = false;
   $('#pErrBox').innerHTML = '<h3>' + esc(title) + '</h3><p>' + esc(msg) + '</p>' +
+    (actions || []).map((a, i) => '<button class="btn btn-primary" data-err="' + i + '">' + esc(a[0]) + '</button> ').join('') +
     '<button class="btn btn-ghost" id="errBack">Retour</button>';
   $('#errBack').addEventListener('click', closePlayer);
+  $$('[data-err]', $('#pErrBox')).forEach(b => b.addEventListener('click', () => {
+    $('#pErr').hidden = true; actions[+b.dataset.err][1]();
+  }));
+  const premier = $('#pErrBox button');
+  if (premier) premier.focus({ preventScroll: true });
+}
+/* Reprendre a la meme seconde, sur la meme source: une coupure du reseau, un
+   morceau abime qu'on enjambe. */
+function reprendreA(t, jouer){
+  const ep = S.current;
+  if (!ep || !S.srcUrl) return;
+  V.src = S.srcUrl; V.load();
+  V.addEventListener('loadedmetadata', () => {
+    if (S.current !== ep) return;
+    try { V.currentTime = Math.min(t, (V.duration || t) - 1); } catch(e){}
+    appliquerSousTitres();
+    if (jouer) V.play().catch(() => showCenter(true));
+  }, { once:true });
 }
 
 /* --------------------------------------------------- contrôles ------ */
@@ -519,6 +748,10 @@ $('#pBig').innerHTML = ICON_BIG;
 $('#pPlay').innerHTML = ICON_PLAY;
 
 function showCenter(on){ $('#pBig').classList.toggle('show', !!on); }
+/* Lancer la lecture: une pause qui suit tout de suite (Espace tape deux
+   fois, la touche media) interrompt la promesse de play(); ce n'est pas une
+   erreur, et ce qu'elle refuse vraiment (autoplay) remet le bouton central. */
+function lire(){ return V.play().catch((e) => { if (e && e.name !== 'AbortError') showCenter(true); }); }
 function poke(){
   P.classList.remove('hide-ui');
   clearTimeout(hideT);
@@ -590,11 +823,11 @@ P.addEventListener('click', (ev) => {
   clearTimeout(tapAttente);
   tapAttente = setTimeout(() => {
     tapAttente = null;
-    if (cache) poke(); else { V.paused ? V.play() : V.pause(); poke(); }
+    if (cache) poke(); else { V.paused ? lire() : V.pause(); poke(); }
   }, 280);
 }, true);
 P.addEventListener('click', (ev) => {
-  if (ev.target === V || ev.target === P){ V.paused ? V.play() : V.pause(); poke(); }
+  if (ev.target === V || ev.target === P){ V.paused ? lire() : V.pause(); poke(); }
 });
 
 P.addEventListener('dblclick', (ev) => {
@@ -608,7 +841,6 @@ P.addEventListener('dblclick', (ev) => {
  *    ne regle pas le volume: seuls les boutons du telephone le font.
  * Le clic qui suit le geste est avale: lacher l'appui long ne met pas en pause. */
 const geste = { id: null, x: 0, y: 0, t: null, rapide: false, vol: null, consomme: false, avant: 1 };
-const VOLUME_REGLABLE = (() => { const a = document.createElement('audio'); try { a.volume = .5; } catch(e){} return a.volume === .5; })();
 P.addEventListener('pointerdown', (ev) => {
   if (ev.button || (ev.target !== V && ev.target !== P)) return;
   clearTimeout(geste.t);
@@ -690,12 +922,22 @@ function majSessionMedia(ep){
     });
   } catch(e){}
 }
+/* Les gestionnaires valent pour toute la page: branches a l'ouverture du
+   lecteur, retires a sa fermeture. Avant, « piste suivante » sur le casque
+   rouvrait le lecteur depuis le fil d'edits, et lecture/pause visait une
+   video vide. */
+const ACTIONS_MEDIA = [['play', () => lire()], ['pause', () => V.pause()],
+  ['seekbackward', (d) => skip(-((d && d.seekOffset) || 10))], ['seekforward', (d) => skip((d && d.seekOffset) || 10)],
+  ['seekto', (d) => { if (d && isFinite(d.seekTime)) V.currentTime = d.seekTime; }],
+  ['nexttrack', () => playNext(true)]];
+function brancherSessionMedia(on){
+  if (!('mediaSession' in navigator)) return;
+  const ms = navigator.mediaSession;
+  ACTIONS_MEDIA.forEach(([k, f]) => { try { ms.setActionHandler(k, on ? f : null); } catch(e){} });
+  if (!on){ try { ms.metadata = null; ms.playbackState = 'none'; } catch(e){} }
+}
 if ('mediaSession' in navigator){
   const ms = navigator.mediaSession;
-  [['play', () => V.play()], ['pause', () => V.pause()],
-   ['seekbackward', (d) => skip(-((d && d.seekOffset) || 10))], ['seekforward', (d) => skip((d && d.seekOffset) || 10)],
-   ['seekto', (d) => { if (d && isFinite(d.seekTime)) V.currentTime = d.seekTime; }],
-   ['nexttrack', () => playNext(true)]].forEach(([k, f]) => { try { ms.setActionHandler(k, f); } catch(e){} });
   let positionT = 0;
   V.addEventListener('timeupdate', () => {
     if (Date.now() - positionT < 5000 || !isFinite(V.duration) || !V.duration) return;
@@ -705,8 +947,8 @@ if ('mediaSession' in navigator){
 }
 rendreFocusApresClic(P);
 $('#pClose').addEventListener('click', closePlayer);
-$('#pPlay').addEventListener('click', () => V.paused ? V.play() : V.pause());
-$('#pBig').addEventListener('click', () => V.play());
+$('#pPlay').addEventListener('click', () => V.paused ? lire() : V.pause());
+$('#pBig').addEventListener('click', () => lire());
 $('#pBack').addEventListener('click', () => skip(-10));
 $('#pFwd').addEventListener('click', () => skip(10));
 $('#pNext').addEventListener('click', () => playNext(true));
@@ -717,18 +959,19 @@ $('#pPip').addEventListener('click', () => {
 });
 /* le volume agit sur ce qui sonne: la video, ou la piste a cote quand elle
    a pris le relais. La video reste coupee tant qu'une autre langue joue. */
-function basculerSon(){ const o = sortie(); o.muted = !o.muted; paintVol(); return o; }
+function basculerSon(){ const o = sortie(); o.muted = !o.muted; store.set('muet', o.muted); paintVol(); return o; }
 $('#pMute').addEventListener('click', basculerSon);
 $('#pVol').addEventListener('input', (ev) => {
   const o = sortie();
   o.volume = parseFloat(ev.target.value); o.muted = o.volume === 0;
-  store.set('vol', o.volume); paintVol();
+  store.set('vol', o.volume); store.set('muet', o.muted); paintVol();
 });
 function paintVol(){
   const o = sortie();
   const coupe = o.muted || o.volume === 0;
   $('#pMute').innerHTML = coupe ? ICON_MUTE : ICON_VOL;
   $('#pMute').dataset.tip = coupe ? 'Remettre le son (M)' : 'Couper le son (M)';
+  $('#pMute').setAttribute('aria-label', coupe ? 'Remettre le son' : 'Couper le son');
 }
 
 const RATES = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -763,8 +1006,14 @@ function skip(d){
   poke();
 }
 function toggleFull(){
-  if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});
-  else P.requestFullscreen().then(tournerEnPaysage, () => toast('Plein écran refusé', 'bad'));
+  if (document.fullscreenElement){ document.exitFullscreen().catch(()=>{}); return; }
+  // l'iPhone n'a que le plein ecran de la video elle-meme
+  if (!P.requestFullscreen){
+    if (V.webkitEnterFullscreen){ try { V.webkitEnterFullscreen(); } catch(e){ toast('Plein écran refusé', 'bad'); } }
+    else toast('Plein écran indisponible ici', 'bad');
+    return;
+  }
+  P.requestFullscreen().then(tournerEnPaysage, () => toast('Plein écran refusé', 'bad'));
 }
 /* Sur telephone, le plein ecran couche aussi l'image, comme une appli video.
    Android le permet; l'iPhone ne laisse pas une page choisir, il suit le
@@ -779,16 +1028,34 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 V.addEventListener('play',  () => {
-  $('#pPlay').innerHTML = ICON_PAUSE; $('#pPlay').dataset.tip = 'Pause (K)'; showCenter(false); P.classList.add('jouant'); poke();
+  $('#pPlay').innerHTML = ICON_PAUSE; $('#pPlay').dataset.tip = 'Pause (K)'; $('#pPlay').setAttribute('aria-label', 'Pause');
+  showCenter(false); P.classList.add('jouant'); poke();
   if (carteSuivante()) nextLancer();          // le compte a rebours repart avec la video
 });
 V.addEventListener('pause', () => {
-  $('#pPlay').innerHTML = ICON_PLAY; $('#pPlay').dataset.tip = 'Lecture (K)'; showCenter(true); P.classList.remove('hide-ui', 'jouant'); clearTimeout(hideT);
+  if (pauseTechnique) return;                 // la piste a cote rattrape: ce n'est pas une vraie pause
+  $('#pPlay').innerHTML = ICON_PLAY; $('#pPlay').dataset.tip = 'Lecture (K)'; $('#pPlay').setAttribute('aria-label', 'Lecture');
+  showCenter(true); P.classList.remove('hide-ui', 'jouant'); clearTimeout(hideT);
   clearTimeout(nextT);                        // en pause, la carte attend: rien ne part tout seul
+  attenteFin();
   saveNow(); flushProgress();                 // moment calme: on pose la progression sur le disque
 });
+/* « Vu » se merite: les secondes vraiment jouees au-dela de 90 % (lecture
+   continue, sans saut entre deux releves). Jeter un oeil a la fin, ou taper 9
+   par erreur, ne marque plus l'episode vu pour toujours. */
+let lectureFin = 0, dernierReleve = null;
+function compterLectureFin(){
+  const t = V.currentTime, d = V.duration;
+  if (dernierReleve != null && !V.paused && isFinite(d) && d > 0 && t / d >= SEUIL_VU){
+    const pas = t - dernierReleve;
+    if (pas > 0 && pas < 1.5 * (V.playbackRate || 1) + 0.5) lectureFin += pas;
+  }
+  dernierReleve = t;
+}
 V.addEventListener('timeupdate', () => {
   paintScrub();
+  compterLectureFin();
+  if (typeof bilanReleve === 'function') bilanReleve();        // « Ton annee »: le temps vraiment regarde
   checkSegs();
   if (!saveT) saveT = setTimeout(() => { saveT = null; saveNow(); }, 4000);
   const d = V.duration;
@@ -802,12 +1069,69 @@ V.addEventListener('progress', paintScrub);
 V.addEventListener('loadedmetadata', () => {
   $('#tAll').textContent = fmtTime(V.duration);
   paintScrub(); paintSegZones();
+  setTimeout(diagnostic, 3500);
 });
+/* La video attend le reseau: une roue au milieu (apres 400 ms, pour ne pas
+   clignoter a chaque petit trou), et au bout de 15 s, de quoi reprendre. */
+let attenteT = 0, attenteLongT = 0;
+function attenteFin(){
+  clearTimeout(attenteT); clearTimeout(attenteLongT);
+  P.classList.remove('attend');
+}
+V.addEventListener('waiting', () => {
+  if (P.hidden || pauseTechnique) return;
+  attenteFin();
+  attenteT = setTimeout(() => { if (!V.paused) P.classList.add('attend'); }, 400);
+  attenteLongT = setTimeout(() => {
+    if (P.hidden || V.paused || !P.classList.contains('attend')) return;
+    const t = V.currentTime;
+    attenteFin();
+    playerError('La vidéo n’arrive plus', 'Rien n’est venu depuis 15 secondes' + (S.shared ? ' : le partage est peut-être lent.' : '.'),
+      [['Réessayer', () => reprendreA(t, true)]]);
+  }, 15000);
+});
+['playing', 'canplay', 'pause', 'seeked', 'emptied'].forEach(t => V.addEventListener(t, attenteFin));
+/* Ce que le navigateur ne dit pas: une piste qu'il ne decode pas, quand
+   l'autre passe. Chrome joue alors l'image sans son (AC-3, E-AC-3, DTS dans
+   un MP4) ou le son sur un ecran noir (HEVC sans decodeur), sans erreur. */
+function diagnostic(){
+  const ep = S.current;
+  if (!ep || P.hidden || diagnostic.fait || ep.play === 'ts') return;
+  if (V.readyState >= 2 && V.videoWidth === 0 && !/\.(m4a|mp3|aac|opus|ogg|wav)$/i.test(ep.name)){
+    diagnostic.fait = true;
+    playerError('Image non décodée', 'Le son passe, mais pas l’image : son codec (HEVC, AV1 10 bits…) n’est pas pris en charge ' +
+      'par ce navigateur ou cette machine. Une copie en H.264 le rend lisible partout ; VLC ou MPV le lisent tel quel.',
+      [['Écouter quand même', () => {}]]);
+    return;
+  }
+  if (!V.paused && !V.muted && !altLang && V.currentTime > 2 && typeof V.webkitAudioDecodedByteCount === 'number' &&
+      V.webkitAudioDecodedByteCount === 0){
+    diagnostic.fait = true;
+    const pistes = (ep.auds || []).length;
+    toast('Pas de son ? La piste audio de ce fichier (AC-3, E-AC-3, DTS…) n’est sans doute pas lue par ce navigateur' +
+          (pistes ? ' : essaie une autre langue (bouton Langue).' : '. Une copie avec le son en AAC la rend lisible.'), 'bad');
+  }
+}
+diagnostic.fait = false;
+let finAtteinte = false;
 V.addEventListener('ended', () => {
-  saveNow(); flushProgress();
+  finAtteinte = true;
+  saveNow(true); flushProgress();
   if (suiteRefusee) return;                   // la suite a ete refusee: on s'arrete la
   playNext(false);
 });
+/* Revoir apres la fin (dernier episode, suite refusee): Chromium peut ne plus
+   rendre le son d'un fichier arrive au bout — seul un rechargement le rend
+   (voir relancerEdit dans 13-fil-edits.js). On recharge donc, a la position
+   demandee. Pas pour les .ts, lus par mpegts. */
+V.addEventListener('seeking', () => {
+  if (!finAtteinte || !S.current || S.current.play === 'ts') return;
+  finAtteinte = false;
+  if (V.currentTime < (V.duration || 0) - 0.5) reprendreA(V.currentTime, true);
+});
+/* La derniere position avant une erreur: c'est la qu'on reprend. */
+let derniereBonne = 0, reprisesAuto = 0;
+V.addEventListener('timeupdate', () => { if (V.currentTime > 0) derniereBonne = V.currentTime; });
 V.addEventListener('error', () => {
   if (P.hidden || S.switching || !S.current) return;
   if (S.replier){                 // l'adresse directe n'a pas pris: on reprend par le blob:
@@ -817,30 +1141,85 @@ V.addEventListener('error', () => {
   }
   // un .ts: mpegts signale deja l'erreur (tsFallback), un seul message suffit
   if (S.current.play === 'ts'){ if (S.tsPlayer) tsFallback(S.current, true); return; }
+  const code = V.error && V.error.code, ep = S.current, t = derniereBonne;
+  /* Un fichier remplace ou modifie depuis le scan: le File garde en memoire
+     n'est plus lisible (NotReadableError), alors que la poignee l'est. On
+     redemande le fichier une fois, et l'on reprend ou l'on en etait. */
+  if ((code === 2 || code === 4) && ep.play !== 'no' && ep.ref && ep.ref.kind === 'handle' && !ep.refRelu){
+    ep.refRelu = true;
+    saveNow(); flushProgress();
+    openPlayer(ep);
+    return;
+  }
+  /* Le reseau (Wi-Fi qui decroche, tunnel qui hoquette): on retente une fois
+     tout seul, puis on propose de reprendre a la meme seconde. Avant, c'etait
+     « codec non supporte », et le seul bouton fermait le lecteur. */
+  if (code === 2){
+    if (reprisesAuto < 1){
+      reprisesAuto++;
+      osd('Connexion perdue : reprise…', true);
+      setTimeout(() => { if (S.current === ep && !P.hidden){ osd(''); reprendreA(t, true); } }, 3000);
+      return;
+    }
+    return playerError('Connexion perdue',
+      'La vidéo ne vient plus' + (S.shared ? ' du partage' : '') + '. Vérifie la connexion, puis reprends à ' + fmtTime(t) + '.',
+      [['Réessayer', () => { reprisesAuto = 0; reprendreA(t, true); }]]);
+  }
+  if (code === 3){
+    return playerError('Passage illisible',
+      'Le fichier est abîmé vers ' + fmtTime(t) + ' : le navigateur ne sait pas décoder ce morceau.',
+      [['Sauter 30 s', () => reprendreA(t + 30, true)]]);
+  }
   /* .mkv: souvent lisible, pas toujours. .avi/.flv: jamais par un
      navigateur. On dit lequel des deux, et quoi faire. */
-  const mode = S.current.play;
+  const mode = ep.play;
+  const { cmd } = commandeFfmpeg(ep, { audio: 'ac3' });
+  if (estInvite()) return playerError('Lecture impossible',
+    'Ton navigateur ne sait pas lire ce fichier. Préviens la personne qui partage : une conversion en .mp4 le rend lisible.',
+    actionSuivant());
   playerError('Lecture impossible',
     mode === 'no'
-      ? 'Les navigateurs ne lisent pas les .' + extOf(S.current.name) + '. Convertis « ' + S.current.name +
-        ' » en .mp4 (ffmpeg, HandBrake), ou ouvre-le dans VLC ou MPV.'
+      ? 'Les navigateurs ne lisent pas les .' + extOf(ep.name) + '. Convertis « ' + ep.name +
+        ' » en .mp4 (Convertir-Video.bat, ffmpeg, HandBrake), ou ouvre-le dans VLC ou MPV.'
       : mode === 'maybe'
-      ? 'Ce .mkv contient un codec que le navigateur ne sait pas décoder (souvent l\'audio : DTS, TrueHD, FLAC). ' +
-        'Une recopie en .mp4 avec l\'audio en AAC le rend lisible ; VLC ou MPV le lisent tel quel.'
-      : 'Le navigateur n\'arrive pas à décoder « ' + S.current.name + ' ». Le codec du fichier n\'est probablement pas supporté.');
+      ? 'Ce .mkv contient un codec que le navigateur ne sait pas décoder (souvent le son : AC-3, E-AC-3, DTS, TrueHD). ' +
+        'Une recopie en .mp4 avec le son en AAC le rend lisible (depuis le dossier videos) : ' + cmd + ' — VLC ou MPV le lisent tel quel.'
+      : 'Le navigateur n\'arrive pas à décoder « ' + ep.name + ' ». Le codec du fichier n\'est probablement pas pris en charge ici.');
 });
-function saveNow(){
-  if (S.current && V.duration) setProgress(S.current, V.currentTime, V.duration);
+V.addEventListener('playing', () => { reprisesAuto = 0; if (S.current) S.current.refRelu = false; });
+/* `fini`: la fin du fichier atteinte en lisant. Un .ts n'est jamais compte
+   tant que sa duree bouge (mpegts la decouvre au fil du chargement): « vu »
+   et la carte « suivant » tombaient au milieu de l'episode. */
+let dureeTs = null;
+function saveNow(fini){
+  if (!S.current || !V.duration) return;
+  const d = V.duration;
+  if (S.current.play === 'ts'){
+    if (!isFinite(d) || d !== dureeTs){ dureeTs = d; return; }
+  }
+  setProgress(S.current, V.currentTime, d, { vu: fini === true || lectureFin >= 20 });
+  if (typeof bilanEcrire === 'function') bilanEcrire();
 }
 
 /* --------------------------------------------------- barre de temps - */
 const scrub = $('#scrub');
+scrub.setAttribute('role', 'slider');
+scrub.setAttribute('tabindex', '0');
+scrub.setAttribute('aria-label', 'Position dans l’épisode');
+scrub.setAttribute('aria-valuemin', '0');
+let ariaScrubT = 0;
 function paintScrub(){
   const d = V.duration || 0;
   const pct = d ? (V.currentTime / d) * 100 : 0;
   $('#sProg').style.width = pct + '%';
   $('#sKnob').style.left  = pct + '%';
   $('#tNow').textContent  = fmtTime(V.currentTime);
+  if (Date.now() - ariaScrubT > 1000){             // un lecteur d'ecran n'a pas besoin de 4 valeurs par seconde
+    ariaScrubT = Date.now();
+    scrub.setAttribute('aria-valuemax', String(Math.round(d)));
+    scrub.setAttribute('aria-valuenow', String(Math.round(V.currentTime)));
+    scrub.setAttribute('aria-valuetext', fmtTime(V.currentTime) + ' sur ' + fmtTime(d));
+  }
   let buf = 0;
   try { if (V.buffered.length) buf = (V.buffered.end(V.buffered.length - 1) / d) * 100; } catch(e){}
   $('#sBuf').style.width = (isFinite(buf) ? buf : 0) + '%';
@@ -870,7 +1249,8 @@ function peekVideo(){
   if (peekV && peekFor === S.srcUrl) return peekV;
   dropPeek();
   peekV = document.createElement('video');
-  peekV.muted = true; peekV.playsInline = true; peekV.preload = 'auto';
+  // les seules metadonnees d'avance: une seconde copie du fichier ne se telecharge plus pour rien
+  peekV.muted = true; peekV.playsInline = true; peekV.preload = 'metadata';
   peekFor = S.srcUrl;
   peekV.src = S.srcUrl;
   return peekV;
@@ -899,10 +1279,17 @@ function pumpPeek(){
     $('#sBubble').classList.toggle('attente', !peekJuste());
     pumpPeek();
   };
-  const give = setTimeout(() => { peekBusy = false; }, 2500);
-  v.addEventListener('seeked', () => { clearTimeout(give); draw(); }, { once:true });
+  // un deplacement qui ne revient pas rend la main, et son ecouteur avec lui:
+  // reste pose, il dessinait une seconde fois au deplacement suivant
+  const fini = () => { clearTimeout(give); draw(); };
+  const give = setTimeout(() => { v.removeEventListener('seeked', fini); peekBusy = false; }, 2500);
+  v.addEventListener('seeked', fini, { once:true });
   try { v.currentTime = Math.min(t, Math.max(v.duration - 0.2, 0)); }
-  catch(e){ clearTimeout(give); peekBusy = false; }
+  catch(e){ clearTimeout(give); v.removeEventListener('seeked', fini); peekBusy = false; }
+}
+/* Au doigt, ou quand le telephone economise ses donnees: pas d'apercu. */
+function apercuPermis(ev){
+  return (!ev || ev.pointerType === 'mouse') && !(navigator.connection && navigator.connection.saveData);
 }
 scrub.addEventListener('pointermove', (ev) => {
   const p = scrubAt(ev), b = $('#sBubble');
@@ -914,7 +1301,7 @@ scrub.addEventListener('pointermove', (ev) => {
   const x = Math.max(half, Math.min(r.width - half, p * r.width));
   b.style.left = x + 'px';
   $('#sTime').textContent = fmtTime(p * d);
-  if (peekable()){
+  if (peekable() && apercuPermis(ev)){
     // une image a plus de quelques secondes de la souris montre autre chose
     peekCible = p * d;
     b.classList.toggle('attente', !peekJuste());
@@ -923,17 +1310,49 @@ scrub.addEventListener('pointermove', (ev) => {
   }
 
 });
-scrub.addEventListener('pointerleave', () => { peekWant = null; });
-let dragging = false;
+let lacherPeekT = 0;
+scrub.addEventListener('pointerleave', () => {
+  peekWant = null;
+  // la seconde video ne reste pas attachee au fichier: liberee peu apres
+  clearTimeout(lacherPeekT);
+  lacherPeekT = setTimeout(() => { if (!scrub.matches(':hover')) dropPeek(); }, 4000);
+});
+scrub.addEventListener('pointerenter', () => clearTimeout(lacherPeekT));
+/* A la souris, la video suit le curseur. Au doigt, chaque petit mouvement
+   lancait un deplacement (une requete par le tunnel): on montre l'heure visee
+   pendant le geste, et on ne deplace qu'au lacher. */
+let dragging = false, visee = null;
 scrub.addEventListener('pointerdown', (ev) => {
   dragging = true; scrub.classList.add('drag'); scrub.setPointerCapture(ev.pointerId);
-  if (V.duration) V.currentTime = scrubAt(ev) * V.duration;
+  if (!V.duration) return;
+  if (ev.pointerType === 'mouse') V.currentTime = scrubAt(ev) * V.duration;
+  else viser(scrubAt(ev));
 });
-scrub.addEventListener('pointermove', (ev) => { if (dragging && V.duration) V.currentTime = scrubAt(ev) * V.duration; });
+function viser(p){
+  visee = p;
+  $('#sProg').style.width = (p * 100) + '%';
+  $('#sKnob').style.left = (p * 100) + '%';
+  $('#tNow').textContent = fmtTime(p * V.duration);
+  osd(fmtTime(p * V.duration) + ' / ' + fmtTime(V.duration), true);
+}
+scrub.addEventListener('pointermove', (ev) => {
+  if (!dragging || !V.duration) return;
+  if (ev.pointerType === 'mouse') V.currentTime = scrubAt(ev) * V.duration;
+  else viser(scrubAt(ev));
+});
 ['pointerup','pointercancel'].forEach(t => scrub.addEventListener(t, (ev) => {
   dragging = false; scrub.classList.remove('drag');
   try { scrub.releasePointerCapture(ev.pointerId); } catch(e){}
+  if (visee != null){
+    if (t === 'pointerup' && V.duration) V.currentTime = visee * V.duration;
+    visee = null; osd('');
+  }
 }));
+// au clavier: la barre se prend comme un curseur
+scrub.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Home'){ ev.preventDefault(); ev.stopPropagation(); V.currentTime = 0; }
+  else if (ev.key === 'End' && isFinite(V.duration)){ ev.preventDefault(); ev.stopPropagation(); V.currentTime = Math.max(0, V.duration - 1); }
+});
 
 /* ---------------------------------------------------- générique ----- */
 /* Un repère par épisode: la longueur du générique varie d'un épisode à l'autre.
@@ -1064,7 +1483,11 @@ function buildIntroMenu(){
     else                        clearSeg(k);
   }));
 }
+/* « Passer automatiquement » saute chaque generique une fois par episode, et
+   jamais quand on y entre soi-meme (un recul pour reecouter l'opening): la
+   carte « Passer » habituelle est alors proposee. */
 let segInside = { intro:false, fin:false }, skipT = null, skipKind = null;
+let segSaute = { intro:false, fin:false }, arriveeParSaut = null, sautAuto = false;
 function checkSegs(){
   const t = V.currentTime;
   for (const k of SEG_KINDS){
@@ -1077,7 +1500,13 @@ function checkSegs(){
     }
     if (segInside[k]) continue;                  // déjà proposé pour cette entrée
     segInside[k] = true;
-    if (store.get(SEGS[k].auto, false)){ V.currentTime = seg.end; return; }
+    const parSaut = arriveeParSaut != null && arriveeParSaut >= seg.start - 0.5 && arriveeParSaut < seg.end;
+    arriveeParSaut = null;
+    if (store.get(SEGS[k].auto, false) && !segSaute[k] && !parSaut){
+      segSaute[k] = true; sautAuto = true;
+      V.currentTime = seg.end;
+      return;
+    }
     showSkip(k);
   }
 }
@@ -1124,11 +1553,26 @@ function ouvrirMenu(id, remplir){
     if (ouvert){ remplir(); m.hidden = false; }
   };
 }
+function basculerAideLecteur(){
+  const m = $('#pAide'), ouvert = m.hidden;
+  MENUS.forEach(x => { $(x).hidden = true; });
+  m.hidden = !ouvert;
+  store.set('aideLecteurVue', true);
+}
+$('#pAideBtn').addEventListener('click', (ev) => { ev.stopPropagation(); basculerAideLecteur(); poke(); });
 $('#pAudio').addEventListener('click', ouvrirMenu('#audMenu', buildAudMenu));
 $('#pSubs').addEventListener('click',  ouvrirMenu('#subMenu', buildSubMenu));
 MENUS.forEach(k => $(k).addEventListener('click', (ev) => ev.stopPropagation()));
 P.addEventListener('click', () => { MENUS.forEach(k => { $(k).hidden = true; }); });
-V.addEventListener('seeked', () => { segInside = { intro:false, fin:false }; });
+V.addEventListener('seeked', () => {
+  segInside = { intro:false, fin:false };
+  // un deplacement fait a la main: s'il tombe dans un generique, on ne le saute pas
+  arriveeParSaut = sautAuto ? null : V.currentTime;
+  sautAuto = false;
+});
+$('#pIntro').setAttribute('aria-haspopup', 'menu');
+$('#pAudio').setAttribute('aria-haspopup', 'menu');
+$('#pSubs').setAttribute('aria-haspopup', 'menu');
 
 /* ------------------------------------------------- épisode suivant -- */
 function nextEpisode(){
@@ -1174,7 +1618,9 @@ function finirEpisode(versLaSuite){
   if (!ep || !d || !isFinite(d)) return;
   const fin = getSeg(ep, 'fin');
   const dansLaFin = (segReady(fin) && t >= fin.start - 5) || (versLaSuite && t / d >= .8);
-  setProgress(ep, dansLaFin ? d : t, d);
+  // un .ts dont la duree bouge encore ne se compte pas
+  if (ep.play === 'ts' && d !== dureeTs) return;
+  setProgress(ep, dansLaFin ? d : t, d, { vu: dansLaFin || lectureFin >= 20 });
   flushProgress();
 }
 function playNext(force){
@@ -1212,12 +1658,14 @@ $('#nNo').addEventListener('click', (ev) => {
 addEventListener('keydown', (ev) => {
   // Ctrl+F, Ctrl+R, Alt+fleches: au navigateur, pas au lecteur
   if (P.hidden || ev.ctrlKey || ev.metaKey || ev.altKey || ev.target.matches('input,textarea,select')) return;
+  // une touche maintenue ne repete que les fleches: N maintenu sautait dix episodes
+  if (ev.repeat && !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(ev.key)) return;
   // Espace sur un bouton: c'est lui qui agit, sinon lecture/pause partait deux fois
   if (ev.key === ' ' && ev.target.closest('button,[role=slider]')) return;
   // Echap ferme d'abord un menu ouvert, pas le lecteur
   if (ev.key === 'Escape' && MENUS.some(m => !$(m).hidden)){ MENUS.forEach(m => { $(m).hidden = true; }); return; }
   const k = ev.key.toLowerCase();
-  if (k === ' ' || k === 'k'){ ev.preventDefault(); V.paused ? V.play() : V.pause(); }
+  if (k === ' ' || k === 'k'){ ev.preventDefault(); V.paused ? lire() : V.pause(); }
   else if (ev.key === 'ArrowRight'){ ev.preventDefault(); skip(ev.shiftKey ? 60 : 10); }
   else if (ev.key === 'ArrowLeft') { ev.preventDefault(); skip(ev.shiftKey ? -60 : -10); }
   else if (ev.key === 'ArrowUp')   { ev.preventDefault(); const o = sortie(); o.volume = Math.min(1, o.volume + .08); o.muted = false; $('#pVol').value = o.volume; store.set('vol', o.volume); paintVol(); osd('Volume ' + Math.round(o.volume * 100) + ' %'); }
@@ -1227,10 +1675,20 @@ addEventListener('keydown', (ev) => {
   else if (k === 'm'){ const o = basculerSon(); osd(o.muted ? 'Son coupé' : 'Son remis'); }
   else if (ev.key === '<' || ev.key === '>'){ vitesseDe(ev.key === '>' ? 1 : -1); }
   else if (k === 'c'){ basculerSousTitres(); }
-  else if (ev.key === '?'){ const m = $('#pAide'), ouvert = m.hidden; MENUS.forEach(x => { $(x).hidden = true; }); m.hidden = !ouvert; }
+  else if (ev.key === '?') basculerAideLecteur();
   else if (k === 'n'){ playNext(true); }
   else if (k === 'escape'){ if (document.fullscreenElement) document.exitFullscreen().catch(()=>{}); else closePlayer(); }
-  else if (k >= '0' && k <= '9'){ if (isFinite(V.duration) && V.duration > 0) V.currentTime = V.duration * (parseInt(k,10) / 10); }
+  // 0-9, ou les memes touches sans Maj en AZERTY (& é " ' ...): ev.code dit lesquelles
+  else if (/^(Digit|Numpad)[0-9]$/.test(ev.code) || (k >= '0' && k <= '9')){
+    const n = /[0-9]$/.test(ev.code) ? +ev.code.slice(-1) : parseInt(k, 10);
+    if (isFinite(V.duration) && V.duration > 0) V.currentTime = V.duration * (n / 10);
+  }
   poke();
 });
 addEventListener('beforeunload', () => { saveNow(); flushProgress(); edDwellFin(); edStatsEcrire(); });
+/* Un telephone qu'on quitte par le selecteur d'applis n'envoie pas
+   beforeunload: la position est notee quand la page se cache. Ecoute avant
+   16-compte.js, qui envoie alors le compte: il part avec la position du moment. */
+function noterEnPartant(){ if (!P.hidden){ saveNow(); flushProgress(); } }
+document.addEventListener('visibilitychange', () => { if (document.hidden) noterEnPartant(); });
+addEventListener('pagehide', noterEnPartant);

@@ -13,14 +13,21 @@
  * originales et laissaient des marques orphelines (jusqu'a onze retours pour
  * sortir). Ici rien ne s'empile: l'historique colle a ce qui est ouvert.
  *
- * Charge par index.html, en dernier.
+ * Charge par index.html apres 05 et 07 (il enveloppe render et afterScan), et
+ * avant tout code qui appellerait render pendant son propre chargement.
  */
 "use strict";
 /* ===================================================== retour ===== */
 const CALQUES = ['#player', '#edits', '#scanview', '#reader', '#annoter'];
 function unCalqueOuvert(){ return CALQUES.some(s => { const el = $(s); return el && !el.hidden; }); }
+/* Une fiche ouverte depuis une liste ou une recherche est un cran plus bas
+   que la liste: retour y ramene (avec sa position), pas a l'accueil. */
 function profondeurVoulue(){
-  return ((S.view !== 'home' || S.query) && S.animes.length ? 1 : 0) + (unCalqueOuvert() ? 1 : 0);
+  const vue = (S.view !== 'home' || S.query) && S.animes.length ? 1 : 0;
+  return vue + (vue && S.origine ? 1 : 0) + (unCalqueOuvert() ? 1 : 0);
+}
+function estFiche(){
+  return !S.query && (S.view === 'anime' || S.view === 'episode' || (S.view === 'docs' && !!S.docKey));
 }
 function profondeur(){ return (history.state && history.state.netflox) || 0; }
 
@@ -40,6 +47,8 @@ function slugDe(t){
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
 let slugsDe = null, slugsPour = null;      // recalcules quand la bibliotheque change
+// les mots des adresses de la page: une serie qui s'appellerait ainsi prend un suffixe
+const SLUGS_RESERVES = new Set(['edits', 'recherche', 'annoter', 'series', 'tout', 'lectures']);
 function slugs(){
   if (slugsPour !== S.animes){
     slugsPour = S.animes;
@@ -49,7 +58,9 @@ function slugs(){
     // deux series au meme titre: chacune garde le nom de son dossier
     for (const a of S.animes){
       const s = slugDe(a.title);
-      slugsDe.set(a.key, s && pris.get(s) === 1 ? s : slugDe(a.key) || encodeURIComponent(a.key));
+      let sl = s && pris.get(s) === 1 ? s : slugDe(a.key) || encodeURIComponent(a.key);
+      if (SLUGS_RESERVES.has(sl)) sl += '-serie';
+      slugsDe.set(a.key, sl);
     }
   }
   return slugsDe;
@@ -92,6 +103,7 @@ function routeActuelle(){
     case 'docs':  return '#/lectures' + (S.docKey && S.byKey.get(S.docKey) ? '/' + slugs().get(S.docKey) : '');
     case 'episode': { const r = routeEpisode(findEp(S.epRel)); return r ? r + '/infos' : ''; }
     case 'all':   return '#/series';
+    case 'bilan': return '#/bilan' + (S.bilanAn ? '/' + S.bilanAn : '');
     default:      return '#/' + encodeURIComponent(S.view);
   }
 }
@@ -131,6 +143,7 @@ function appliquerRoute(hash){
     return true;
   }
   if (t === 'series'){ vue('all'); return true; }
+  if (t === 'bilan'){ vue('bilan', { bilanAn: /^\d{4}$/.test(s || '') ? +s : 0 }); return true; }
   if (t === 'tout'){ vue('tout'); return true; }
   if (t === 'lectures'){ const a = serieDuSlug(s); vue('docs', { docKey: a ? a.key : null }); return true; }
   const a = serieDuSlug(t);
@@ -146,6 +159,9 @@ let reculEnCours = false;                  // nous avons recule: le popstate qui
 let retourEnCours = false;                 // l'utilisateur a recule: on ferme, sans resynchroniser
 let routeAttente = location.hash;          // l'adresse d'arrivee, appliquee une fois la bibliotheque lue
 let routePrete = false;
+// F5 sur une adresse profonde: l'entree rechargee garde sa profondeur. La
+// ramener a 0 laissait dessous l'ancien accueil: deux retours pour un.
+const profondeurArrivee = (history.state && +history.state.netflox) || 0;
 function synchroniser(){
   if (reculEnCours || retourEnCours || !routePrete) return;
   const v = profondeurVoulue(), c = profondeur(), url = adresse(routeActuelle());
@@ -171,7 +187,10 @@ window.afterScan = function(...args){
   // l'adresse d'arrivee: elle s'ouvrira a la lecture qui trouve la bibliotheque
   if (premiere && S.animes.length){
     routePrete = true;
-    try { history.replaceState({ netflox: 0 }, '', adresse('')); } catch(e){}
+    try {
+      if (profondeurArrivee && routeAttente) history.replaceState({ netflox: profondeurArrivee }, '');
+      else history.replaceState({ netflox: 0 }, '', adresse(''));
+    } catch(e){}
     if (!(routeAttente && appliquerRoute(routeAttente))) synchroniser();
   }
   return r;
@@ -180,8 +199,14 @@ window.afterScan = function(...args){
 const veilleCalques = new MutationObserver(() => synchroniser());
 CALQUES.forEach(s => { const el = $(s); if (el) veilleCalques.observe(el, { attributes: true, attributeFilter: ['hidden'] }); });
 const _render = window.render;
+let vueAvant = null;                       // la vue du rendu precedent: d'ou vient une fiche
 window.render = function(...args){
+  const y = scrollY;                       // encore celle de la liste qu'on quitte
+  if (!estFiche()) S.origine = null;
+  else if (!S.origine && vueAvant && !vueAvant.fiche && (vueAvant.query || vueAvant.view !== 'home'))
+    S.origine = { view: vueAvant.view, query: vueAvant.query, y };
   const r = _render.apply(this, args);
+  vueAvant = { view: S.view, query: S.query, fiche: estFiche() };
   synchroniser();
   return r;
 };
@@ -212,6 +237,14 @@ addEventListener('popstate', () => {
     synchroniser();
     return;
   }
+  // une entree plus profonde que ce qui est ouvert: c'est le bouton Suivant.
+  // Avant, il etait traite comme un retour: tout se fermait, jusqu'a l'accueil.
+  if (+history.state.netflox > profondeurVoulue()){
+    retourEnCours = true;
+    try { appliquerRoute(location.hash); }
+    finally { setTimeout(() => { retourEnCours = false; synchroniser(); }, 0); }
+    return;
+  }
   retourEnCours = true;
   try {
     // du plus haut au plus bas: un menu, un panneau, un ecran, puis la vue
@@ -222,9 +255,23 @@ addEventListener('popstate', () => {
     else if (!$('#edits').hidden) closeEdits();
     else if (!$('#scanview').hidden) closeScan();
     else if (!$('#reader').hidden) closeReader();
+    else if (S.origine && estFiche()){
+      // la liste ou la recherche d'ou venait la fiche, a sa position
+      const o = S.origine;
+      S.origine = null;
+      S.view = o.view; S.query = o.query || ''; const q = $('#q'); if (q) q.value = S.query;
+      if (o.fil){
+        // ouverte depuis le fil d'edits: la vue d'avant, et le fil rendu a sa place
+        S.animeKey = o.animeKey; S.epRel = o.epRel; S.seasonKey = o.seasonKey; S.docKey = o.docKey;
+      }
+      _render(); scrollTo(0, o.y || 0);
+      vueAvant = { view: S.view, query: S.query, fiche: estFiche() };
+      if (o.fil) edRestaurer();               // plus de 30 minutes: on reste sur la vue
+    }
     else if (S.view !== 'home' || S.query){
       S.view = 'home'; S.query = ''; const q = $('#q'); if (q) q.value = '';
       _render(); scrollTo(0, 0);
+      vueAvant = { view: 'home', query: '', fiche: false };
     }
   } finally {
     // les observateurs passent apres ce gestionnaire: on les laisse passer, puis on recale

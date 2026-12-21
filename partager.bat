@@ -17,6 +17,9 @@ cd /d "%~dp0"
 rem le caractere ESC, pour les couleurs (Windows 10 et plus)
 for /f %%e in ('echo prompt $E^| cmd') do set "ESC=%%e"
 
+rem un python.exe pose dans ce dossier ne doit jamais passer pour le vrai
+set "NoDefaultCurrentDirectoryInExePath=1"
+
 rem Python : celui du PATH s'il marche vraiment (l'alias du Microsoft Store
 rem ne fait qu'ouvrir le Store), sinon le lanceur py.
 set "PY="

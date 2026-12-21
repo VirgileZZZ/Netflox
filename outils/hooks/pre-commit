@@ -1,0 +1,10 @@
+#!/bin/sh
+# Le garde-fou de Netflox (outils/garde_fou.py) : le depot est public.
+# Installe par : git config core.hooksPath outils/hooks
+for py in py python3 python; do
+  if command -v "$py" >/dev/null 2>&1; then
+    exec "$py" -X utf8 outils/garde_fou.py
+  fi
+done
+echo "Garde-fou : Python introuvable, rien n'a ete verifie." >&2
+exit 0

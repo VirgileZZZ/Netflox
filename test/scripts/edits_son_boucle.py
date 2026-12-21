@@ -25,7 +25,7 @@ def verifie(nom, cond, detail=""):
 SITE = tempfile.mkdtemp(prefix="netflox-son-boucle-")
 for nom in ("index.html", "annoter-edits.html", "manifest.webmanifest", "sw.js"):
     shutil.copy(os.path.join(PROJET, nom), SITE)
-for d in ("js", "icones"): shutil.copytree(os.path.join(PROJET, d), os.path.join(SITE, d))
+for d in ("js", "css", "icones"): shutil.copytree(os.path.join(PROJET, d), os.path.join(SITE, d))
 FIX = os.path.join(SITE, "fixtures"); os.makedirs(FIX)
 def ff(*a): subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *a], check=True)
 revele = os.path.isfile(REVELATEUR)

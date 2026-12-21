@@ -12,15 +12,18 @@
 /* ==================================================== documents ====== */
 /* Rendu Markdown minimal: on échappe d'abord, on transforme ensuite —
    aucun HTML du fichier n'est interprété. */
-/** Seuls les liens web ou relatifs sont conservés: pas de javascript:, data:, etc. */
+/** Seuls les liens web ou relatifs sont conservés: pas de javascript:, data:, etc.
+    Ni « //serveur/partage » ou « \\serveur »: sous Windows, ils font contacter
+    un partage reseau distant (et lui envoient l'identite de la session). */
 function safeHref(h){
-  return /^(https?:\/\/|mailto:|#|\/)/i.test(h) || !h.includes(':');
+  if (/[\\\u0000-\u001f]/.test(h) || h.startsWith('//')) return false;
+  return /^(https?:\/\/|mailto:|#)/i.test(h) || !h.includes(':');
 }
 function inlineMd(s){
   return s
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\(([^)\s]+)[^)]*\)/g, (m, txt, href) =>
-      safeHref(href) ? '<a href="' + href + '" target="_blank" rel="noopener">' + txt + '</a>' : txt)
+      safeHref(href) ? '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' + txt + '</a>' : txt)
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
@@ -74,11 +77,16 @@ async function openDoc(rel){
   const hit = findDoc(rel);
   if (!hit) return toast('Fichier introuvable', 'bad');
   const { doc, anime } = hit;
+  // le document qu'on quitte (changement de format) garde sa position, sous son nom
+  if (readerDoc) noterLecture();
   closeReaderSource();
   readerDoc = doc;
+  const etaitCache = R.hidden;
   R.hidden = false;
+  if (etaitCache) prendreFocus(R);
+  $('#rPageBox').hidden = true;
   document.body.style.overflow = 'hidden';
-  $('#rTitle').textContent = doc.vol != null ? 'Volume ' + doc.vol : doc.title;
+  $('#rTitle').textContent = doc.vol != null ? 'Tome ' + doc.vol : doc.title;
   $('#rSub').textContent = [anime.title, doc.ext.toUpperCase(), fmtSize(doc.size)].join(' · ');
   $('#rBody').innerHTML = '<div class="rload"><div class="spinner"></div>Ouverture…</div>';
   $('#rToc').hidden = true;
@@ -108,8 +116,19 @@ async function openDoc(rel){
     applyReaderSize();
     buildToc();
     restoreReadPos(doc);
+    // les fleches et Debut/Fin font defiler tout de suite, sans cliquer dans le texte
+    $('#rBody').focus({ preventScroll: true });
   } else if (doc.ext === 'pdf'){
-    $('#rBody').innerHTML = '<iframe class="rframe" src="' + esc(src.url) + '#view=FitH" title="Document"></iframe>';
+    /* Le PDF defile dans le lecteur de Chrome, dont la page ne voit rien: il
+       rouvre a la page notee (#page=N, que ce lecteur comprend), et entre dans
+       « Reprendre » des son ouverture. */
+    const pos = getReadPos(doc.rel);
+    const page = pos && pos.page > 0 ? pos.page : 0;
+    $('#rBody').innerHTML = '<iframe class="rframe" src="' + esc(src.url) + '#' + (page ? 'page=' + page + '&' : '') +
+      'view=FitH" title="' + esc($('#rTitle').textContent) + '"></iframe>';
+    setReadPos(doc.rel, Math.max(pos ? pos.p : 0, 0.02), anime.key);
+    $('#rPage').value = page || '';
+    $('#rPageBox').hidden = false;
   } else {
     /* EPUB, CBZ, CBR: aucun navigateur ne les affiche, et une iframe restait
        blanche sans un mot. On le dit, et on propose le fichier. */
@@ -119,6 +138,7 @@ async function openDoc(rel){
       (doc.ext === 'epub' ? '' : ' Un .' + esc(doc.ext) + ' est une archive d\'images : décompressée dans un dossier de la série, elle se lit ici comme un scan.') +
       '</p><button class="btn btn-ghost" id="rTelecharger">Ouvrir le fichier</button></div>';
     $('#rTelecharger').addEventListener('click', () => {
+      if (window.netfloxApp && typeof urlDirecte === 'function' && urlDirecte(doc)) return ouvrirAPart(doc, src);
       const a = document.createElement('a');
       a.href = src.url; a.download = doc.name || ''; a.target = '_blank';
       document.body.appendChild(a); a.click(); a.remove();
@@ -149,8 +169,9 @@ function buildToc(){
   $('#rTocBtn').hidden = false;
   $$('[data-toc]', $('#rToc')).forEach(b => b.addEventListener('click', () => {
     const el = document.getElementById(b.dataset.toc);
-    if (el) el.scrollIntoView({ behavior:'smooth', block:'start' });
+    if (el) el.scrollIntoView({ behavior: douxOuNon(), block:'start' });
     $('#rToc').hidden = true;
+    $('#rBody').focus({ preventScroll: true });
   }));
 }
 const R_SIZES = [17, 19, 21, 23];
@@ -170,42 +191,88 @@ function restoreReadPos(doc){
     paintReadBar();
   });
 }
-function paintReadBar(){
+/** La position du moment (0 a 1), ou null si rien ne defile (PDF, chargement). */
+function positionLue(){
   const body = $('#rBody');
   const max = body.scrollHeight - body.clientHeight;
-  const pct = max > 0 ? body.scrollTop / max : 0;
+  return max > 0 ? body.scrollTop / max : null;
+}
+/* La minuterie retient le document pour lequel elle part, et relit la position
+   quand elle se declenche: elle ecrivait celle du premier evenement, en
+   retard, et sous le document ouvert entre-temps. */
+function paintReadBar(){
+  const pct = positionLue() || 0;
   $('#rBar').style.width = (pct * 100) + '%';
   $('#rPct').textContent = Math.round(pct * 100) + ' %';
   if (readerDoc && !readerSaveT){
-    readerSaveT = setTimeout(() => { readerSaveT = null; if (readerDoc) setReadPos(readerDoc.rel, pct); }, 700);
+    const rel = readerDoc.rel;
+    readerSaveT = setTimeout(() => {
+      readerSaveT = null;
+      const p = positionLue();
+      if (readerDoc && readerDoc.rel === rel && p != null) setReadPos(rel, p);
+    }, 700);
   }
+}
+/** Note tout de suite la position du document ouvert. */
+function noterLecture(){
+  clearTimeout(readerSaveT); readerSaveT = null;
+  const p = positionLue();
+  if (readerDoc && p != null) setReadPos(readerDoc.rel, p);
 }
 function closeReaderSource(){
   if (readerSrc && readerSrc.revoke){ try { readerSrc.revoke(); } catch(e){} }
   readerSrc = null;
 }
 function closeReader(){
-  if (readerDoc){
-    const body = $('#rBody');
-    const max = body.scrollHeight - body.clientHeight;
-    if (max > 0) setReadPos(readerDoc.rel, body.scrollTop / max);
-  }
+  noterLecture();
   readerDoc = null;
   closeReaderSource();
   flushProgress();
   R.hidden = true;
+  $('#rToc').hidden = true;
   $('#rBody').innerHTML = '';
   document.body.style.overflow = '';
+  render();                               // « Reprendre » suit le document refermé
+  rendreFocus();
 }
+/* Un telephone qu'on quitte par le selecteur d'applis n'envoie pas beforeunload. */
+function noterEnQuittant(){ if (!R.hidden) { noterLecture(); flushProgress(); } }
+document.addEventListener('visibilitychange', () => { if (document.hidden) noterEnQuittant(); });
+addEventListener('pagehide', noterEnQuittant);
+addEventListener('beforeunload', noterEnQuittant);
+/* La page d'un PDF, notee a la main: il y rouvrira. */
+$('#rPage').addEventListener('change', (ev) => {
+  if (!readerDoc) return;
+  const n = Math.floor(+ev.target.value);
+  const pos = getReadPos(readerDoc.rel);
+  setReadPos(readerDoc.rel, Math.max(pos ? pos.p : 0, 0.02), null, n > 0 ? n : 0);
+  if (n > 0) toast('Page ' + n + ' notée : le PDF y rouvrira', 'ok');
+});
 $('#rClose').addEventListener('click', closeReader);
 $('#rBody').addEventListener('scroll', paintReadBar, { passive:true });
-$('#rTocBtn').addEventListener('click', () => { $('#rToc').hidden = !$('#rToc').hidden; });
+$('#rBody').setAttribute('tabindex', '-1');
+$('#rTocBtn').addEventListener('click', () => {
+  $('#rToc').hidden = !$('#rToc').hidden;
+  $('#rTocBtn').setAttribute('aria-expanded', String(!$('#rToc').hidden));
+});
+const R_NOMS = ['petit', 'moyen', 'grand', 'très grand'];
 $('#rSize').addEventListener('click', () => {
   store.set('rsize', (store.get('rsize', 1) + 1) % R_SIZES.length);
   applyReaderSize();
+  // le bouton tourne en boucle: il dit ou il en est, sinon le retour au petit surprend
+  const i = Math.min(R_SIZES.length - 1, Math.max(0, store.get('rsize', 1)));
+  $('#rSize').setAttribute('aria-label', 'Taille du texte : ' + R_NOMS[i]);
+  toast('Texte ' + R_NOMS[i] + (i === R_SIZES.length - 1 ? ' (encore une fois : petit)' : ''));
 });
+/* Dans l'app, une fenetre a part n'existe pas (elle echapperait a ses
+   garde-fous): l'adresse directe du fichier part dans son programme
+   (lecteur PDF, liseuse), choisi par Windows. Un blob: n'a pas de fichier. */
+function ouvrirAPart(doc, src){
+  const directe = window.netfloxApp && typeof urlDirecte === 'function' ? urlDirecte(doc) : null;
+  window.open(directe || src.url, '_blank');
+}
 $('#rOpen').addEventListener('click', () => {
-  if (readerSrc) window.open(readerSrc.url, '_blank');
+  if (readerSrc) ouvrirAPart(readerDoc, readerSrc);
 });
 rendreFocusApresClic(R);
 addEventListener('keydown', (ev) => {
@@ -213,8 +280,13 @@ addEventListener('keydown', (ev) => {
   // Espace sur un bouton atteint au clavier: c'est lui qui agit, pas le defilement
   if (ev.key === ' ' && ev.target.closest('button')) return;
 
-  if (ev.key === 'Escape'){ closeReader(); return; }
+  // Echap ferme d'abord la table des matieres, pas tout le lecteur
+  if (ev.key === 'Escape'){
+    if (!$('#rToc').hidden){ $('#rToc').hidden = true; $('#rTocBtn').setAttribute('aria-expanded', 'false'); return; }
+    closeReader(); return;
+  }
   const body = $('#rBody');
-  if (ev.key === 'PageDown' || ev.key === ' '){ ev.preventDefault(); body.scrollBy({ top: body.clientHeight * 0.9, behavior:'smooth' }); }
-  if (ev.key === 'PageUp'){ ev.preventDefault(); body.scrollBy({ top: -body.clientHeight * 0.9, behavior:'smooth' }); }
+  const doux = douxOuNon();
+  if (ev.key === 'PageDown' || (ev.key === ' ' && !ev.shiftKey)){ ev.preventDefault(); body.scrollBy({ top: body.clientHeight * 0.9, behavior: doux }); }
+  if (ev.key === 'PageUp' || (ev.key === ' ' && ev.shiftKey)){ ev.preventDefault(); body.scrollBy({ top: -body.clientHeight * 0.9, behavior: doux }); }
 });

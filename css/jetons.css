@@ -1,0 +1,48 @@
+/* jetons.css — les couleurs, rayons et ombres de Netflox, et la base commune
+   (remise a zero, typo, barres de defilement). Partage par index.html et
+   comptes.html : une teinte changee ici change partout. */
+/* ============================================================ tokens ==== */
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  color-scheme:dark;          /* sinon Windows peint les menus natifs en blanc sur blanc */
+  --bg:#08080c; --bg2:#0d0d13; --card:#15151e; --card2:#1e1e2b; --card3:#282838;
+  --line:#25252f; --line2:#33334a;
+  --bg-rgb:8,8,12;            /* le fond, pour les voiles translucides: rgba(var(--bg-rgb),.9) */
+  --text:#f3f3f8; --muted:#9b9bb2; --dim:#8e8ea8;
+  --accent:#7c5cff; --accent2:#ff4d8d; --accent3:#68e1ff; --ok:#28e0a0; --warn:#ffb020; --bad:#ff5c5c;
+  --grad:linear-gradient(120deg,var(--accent),var(--accent2));
+  /* sous du texte blanc, le rose vif ne se lit pas (3,1:1): son ton fonce
+     tient 4,9:1. Le rose vif reste pour le texte et les traits. */
+  --accent2-fond:#d42a68;
+  /* les teintes claires qui reviennent: un violet, deux gris, l'or des notes */
+  --accent-clair:#c4b5ff; --text2:#d4d4e2; --text3:#c9c9de; --or:#ffd76a;
+  --grad-fond:linear-gradient(120deg,var(--accent),var(--accent2-fond));
+  --r-xs:6px; --r-sm:10px; --r:14px; --r-lg:20px; --r-pill:999px;
+  --sh:0 20px 50px rgba(0,0,0,.6);
+  --tile:232px;
+  --top:64px;
+}
+/* Noir pur (Parametres › Affichage): les pixels d'un ecran OLED s'eteignent
+   sur le noir — plus profond, et la batterie du telephone dure plus. Les
+   cartes et les traits restent un cran au-dessus pour se detacher. */
+:root.oled{
+  --bg:#000; --bg2:#050507; --bg-rgb:0,0,0;
+  --card:#0f0f15; --card2:#16161f; --card3:#1f1f2c;
+  --line:#1b1b24; --line2:#2a2a3b;
+}
+html{background:var(--bg);-webkit-text-size-adjust:100%}
+body{
+  background:var(--bg); color:var(--text); min-height:100vh; overflow-x:hidden;
+  font-family:"Inter","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  font-size:15px; line-height:1.5; letter-spacing:-.008em;
+  -webkit-font-smoothing:antialiased;
+}
+button,input{font:inherit;color:inherit}
+button{background:none;border:none;cursor:pointer}
+::selection{background:rgba(124,92,255,.4)}
+.mono{font-family:"JetBrains Mono",ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.82em;letter-spacing:0}
+[hidden]{display:none !important}
+::-webkit-scrollbar{width:11px;height:11px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#2c2c3d;border-radius:var(--r-sm);border:3px solid var(--bg)}
+::-webkit-scrollbar-thumb:hover{background:#3d3d55}

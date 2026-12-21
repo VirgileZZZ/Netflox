@@ -81,17 +81,25 @@ function nextUnwatched(a){
 }
 
 function render(){
+  // les reglages ont pu arriver d'un autre appareil du compte
+  if (typeof appliquerTheme === 'function') appliquerTheme();
+  // l'avatar attendait la bibliotheque (ou vient d'un autre appareil du compte)
+  if (typeof peindreBoutonCompte === 'function') peindreBoutonCompte();
   dernierVuCache.clear();                     // la progression a pu bouger depuis le dernier rendu
-
-  ['home','anime','list','docs'].forEach(v => { const el = $('#view-' + v); if (el) el.hidden = true; });
-  if (S.query)                 renderList('search');
-  else if (S.view === 'home')  renderHome();
-  else if (S.view === 'anime') renderAnime(S.animeKey);
-  else if (S.view === 'docs')  renderDocs(S.docKey);
-  else if (S.view === 'episode') renderEpisode(S.epRel);
-
-  else                         renderList(S.view);
-  paintNav();
+  progRendu = new Map();                      // relue une fois par position pendant ce rendu
+  goutsRendu = null;
+  try {
+    // ce que les vues faisaient surveiller est lache avant qu'elles soient refaites
+    ['home','anime','list','docs'].forEach(v => { const el = $('#view-' + v); if (el){ lacherVue(el); el.hidden = true; } });
+    if (S.query)                 renderList('search');
+    else if (S.view === 'home')  renderHome();
+    else if (S.view === 'anime') renderAnime(S.animeKey);
+    else if (S.view === 'docs')  renderDocs(S.docKey);
+    else if (S.view === 'episode') renderEpisode(S.epRel);
+    else if (S.view === 'bilan') renderBilan(S.bilanAn);
+    else                         renderList(S.view);
+    paintNav();
+  } finally { progRendu = null; }
   hydrate();
 }
 /** Onglets ajoutés seulement si la collection a de quoi les remplir. */
@@ -149,7 +157,9 @@ function langHint(lang, subs){
  * pour la categorie preferee.
  */
 const RECO_PLEIN = 12, RECO_DEMI_VIE = 60;
+let goutsRendu = null;                        // calcules une fois par rendu (recommandations les redemande)
 function goutsCategories(){
+  if (progRendu && goutsRendu) return goutsRendu;
   const poids = {}, maintenant = Date.now();
   for (const a of S.animes){
     if (!a.episodes.length) continue;
@@ -171,6 +181,7 @@ function goutsCategories(){
   }
   const max = Math.max(0, ...Object.values(poids));
   if (max > 0) for (const k in poids) poids[k] /= max;
+  if (progRendu) goutsRendu = poids;
   return poids;
 }
 /* Les series a recommander: pas commencees, ou a peine (moins d'un tiers
@@ -200,7 +211,7 @@ function recommandations(){
 function choixDuJour(liste){
   const n = Math.min(3, liste.length);
   if (!n) return null;
-  const jour = new Date().toISOString().slice(0, 10);
+  const jour = new Date().toLocaleDateString('fr-CA');   // la date d'ici: change a minuit, pas a 1 h
   let h = 0;
   for (const ch of jour) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return liste[h % n];
@@ -245,7 +256,10 @@ function renderHome(){
 
 
   const rows = [];
+  const telecharges = typeof rangeeHorsLigne === 'function' ? rangeeHorsLigne() : null;
+  if (telecharges && S.horsLigne) rows.push(telecharges);       // sans reseau, c'est tout ce qui se lit
   if (cont.length) rows.push({ title:'Reprendre', sub:'là où tu t\'es arrêté', items: cont, resume:true });
+  if (telecharges && !S.horsLigne) rows.push(telecharges);
   if (reco.liste.length > 1) rows.push({ title:'Pour toi', poster:true, items: reco.liste.slice(0, 12).map(r => r.a),
     sub: reco.perso ? 'd’après ce que tu regardes' : 'les mieux notées, en attendant de te connaître' });
 
@@ -254,6 +268,9 @@ function renderHome(){
   const rec = recentList();
   if (rec.length) rows.push({ title:'Ajoutés récemment', items: rec, wide:true });
   rows.push(...categoryRows());
-  $('#rows').innerHTML = catPromptHTML() + rows.map(rowHTML).join('');
+  // en decembre et en janvier, « Ton annee » s'annonce en tete
+  $('#rows').innerHTML = (typeof bandeauHorsLigneHTML === 'function' ? bandeauHorsLigneHTML() : '') +
+    (typeof bandeauMajHTML === 'function' ? bandeauMajHTML() : '') +
+    (typeof carteBilanHTML === 'function' && !S.horsLigne ? carteBilanHTML() : '') + catPromptHTML() + rows.map(rowHTML).join('');
   wireRows($('#rows'));
 }

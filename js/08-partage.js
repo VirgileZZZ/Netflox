@@ -18,9 +18,9 @@
    qu'un refus franc. Sa progression, elle, reste la sienne. */
 function adopterFiches(fiches){
   S.shared = true;
+  S.gains = {};
   const cats = {}, intro = {}, outro = {}, notes = {}, epNotes = {};
   const imdb = {}, epImdb = {}, descs = {}, titres = {}, spoils = {}, cadrages = {};
-  const favs = {};                               // jamais rempli: chacun a sa liste (fav. dans 03-etat)
   for (const [key, d] of Object.entries(fiches || {})){
     if (!d || typeof d !== 'object') continue;
     if (Array.isArray(d.categories)){
@@ -39,8 +39,12 @@ function adopterFiches(fiches){
       if (titreUtile(t)) titres[key + '/' + rel] = titreUtile(t);
     adopterInvites(key, d.notes_invites);
     // l'invite ne se fait pas spoiler non plus: les reperes de l'hote valent pour lui
-    for (const [rel, v] of Object.entries(d.spoil_edits || {}))
-      if (typeof v === 'string' && v) spoils[key + '/' + rel] = v;
+    // (traduits par RENOMMES: un edit ou un episode renomme garde son annotation)
+    for (const [rel, v] of Object.entries(spoilsRenommes(key, d.spoil_edits || {})))
+      spoils[key + '/' + rel] = v;
+    // le niveau sonore mesure de chaque edit (outils/mesurer_edits.py)
+    adopterGains(key, d.gains_edits);
+    adopterDoublons(key, d.doublons_edits);
     for (const [champ, ou] of [['generiques', intro], ['generiques_fin', outro]]){
       for (const [rel, seg] of Object.entries(d[champ] || {})){
         if (seg && typeof seg.start === 'number' && typeof seg.end === 'number' && seg.end > seg.start)
@@ -48,7 +52,8 @@ function adopterFiches(fiches){
       }
     }
   }
-  S.host = { cats, favs, intro, outro, notes, epNotes, imdb, epImdb, descs, titres, spoils, cadrages };
+  // pas de favoris ici: chacun a sa liste (fav. dans 03-etat)
+  S.host = { cats, intro, outro, notes, epNotes, imdb, epImdb, descs, titres, spoils, cadrages };
 
   /* Rien n'annonce le partage a l'ecran: le bandeau disait deux fois ce que
      l'invite constate de toute facon. Les droits, eux, ne changent pas —
@@ -70,6 +75,9 @@ async function demanderQuiJeSuis(){
     S.peutNoter = true;
     S.estHote = d.hote;
     S.monVote = d.monVote || null;
+    // l'hote: ses coups de coeur, ranges dans les fiches (ceux de l'app et d'Opera)
+    if (d.hote && d.coeurs && typeof d.coeurs === 'object')
+      for (const [serie, t] of Object.entries(d.coeurs)) adopterCoeurs(serie, t);
     // rescanner le dossier de l'hote ne veut rien dire pour un invite
     const rf = $('#btnRefresh'); if (rf) rf.hidden = !d.hote;
 
@@ -91,7 +99,11 @@ async function rafraichirMonVote(){
 /** Une note posee depuis un lien de partage part chez l'hote. On l'affiche
 
     tout de suite, et on la retire si le serveur la refuse. */
+/* Deux clics rapides: seul le dernier envoi d'une cible peut remettre l'ecran
+   en arriere, sinon l'echec du premier effacait le second, accepte. */
+const envoisNote = {};
 async function envoyerNote(cible, val){
+  const numero = envoisNote[cible] = (envoisNote[cible] || 0) + 1;
   const avant = S.estHote ? null : Object.assign({}, S.invites[cible] || {});
   const ep = cible.startsWith('e:'), id = cible.slice(2);
   const table = S.estHote ? (ep ? S.host.epNotes : S.host.notes) : null;
@@ -111,6 +123,7 @@ async function envoyerNote(cible, val){
     ok = r.ok && (await r.json()).ok;
   } catch(e){}
   if (ok) return;
+  if (numero !== envoisNote[cible]) return;     // un envoi plus recent decide
   if (table){ if (ancienne) table[id] = ancienne; else delete table[id]; }
   else S.invites[cible] = avant;
   majNotes(cible);

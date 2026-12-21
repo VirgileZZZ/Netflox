@@ -265,10 +265,10 @@ def modules(texte):
     return meilleur[1].m
 
 
-def lignes_console(texte, marge=3):
+def lignes_console(texte, marge=4):
     """Le QR code en demi-blocs: chaque caractere porte deux modules l'un
     sur l'autre, ce qui le rend carre dans une police de console. Noir sur
-    blanc, marge blanche comprise: c'est ce que les telephones lisent le
+    blanc, marge blanche de 4 modules (la norme): c'est ce que les telephones lisent le
     mieux, quel que soit le fond de la fenetre."""
     m = modules(texte)
     n = len(m) + 2 * marge

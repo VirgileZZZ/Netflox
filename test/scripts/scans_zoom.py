@@ -15,7 +15,7 @@ def verifie(nom, cond, detail=""):
 
 T = tempfile.mkdtemp(prefix="netflox-scans-")
 shutil.copy(os.path.join(PROJET, "index.html"), T)
-for d in ("js", "icones"): shutil.copytree(os.path.join(PROJET, d), os.path.join(T, d))
+for d in ("js", "css", "icones"): shutil.copytree(os.path.join(PROJET, d), os.path.join(T, d))
 for chap in (1, 2):
     D = os.path.join(T, "videos", "serie-scan", "scan", "Chapter %d" % chap); os.makedirs(D)
     for n in range(1, 6):
@@ -45,21 +45,31 @@ try:
         pg.wait_for_timeout(400)
         verifie("le scan s'ouvre, page 1, page entiere", pg.evaluate(ETAT) == {"page": 0, "zoom": 1, "oy": 0}, pg.evaluate(ETAT))
 
-        # 1. un clic sur la page: 200 % d'un coup, la ou on vise
+        # 1. un clic sur la page: 200 % d'un coup, la ou on vise. Au doigt, un tap
+        #    au centre montre ou cache les boutons (pas de souris pour les faire
+        #    revenir), et c'est le double tap qui zoome.
         r = image(pg); cx, cy = r["x"] + r["w"] * 0.5, r["y"] + r["h"] * 0.3
-        if nom == "PC": pg.mouse.click(cx, cy)
-        else: pg.touchscreen.tap(cx, cy)
+        def zoomer():
+            if nom == "PC": pg.mouse.click(cx, cy)
+            else: pg.touchscreen.tap(cx, cy); pg.wait_for_timeout(120); pg.touchscreen.tap(cx, cy)
+        if nom != "PC":
+            cache = pg.evaluate("() => document.getElementById('scanview').classList.contains('hide-ui')")
+            pg.touchscreen.tap(cx, cy); pg.wait_for_timeout(500)
+            apres = pg.evaluate("() => document.getElementById('scanview').classList.contains('hide-ui')")
+            verifie("un tap au centre: les boutons apparaissent ou s'en vont, sans zoom", apres != cache and pg.evaluate(ETAT)["zoom"] == 1,
+                    (cache, apres, pg.evaluate(ETAT)))
+            pg.wait_for_timeout(400)
+        zoomer()
         pg.wait_for_timeout(300)
         e = pg.evaluate(ETAT)
-        verifie("un clic: 200 % d'un coup", e["zoom"] == 2 and e["page"] == 0, e)
+        verifie("un clic (double tap au doigt): 200 % d'un coup", e["zoom"] == 2 and e["page"] == 0, e)
         r2 = image(pg)
         vise = (cx - r2["x"]) / r2["w"], (cy - r2["y"]) / r2["h"]
         verifie("le point vise reste sous le doigt", abs(vise[0] - 0.5) < 0.03 and abs(vise[1] - 0.3) < 0.03, [round(v, 3) for v in vise])
         pg.wait_for_timeout(700)                       # pas un double clic
-        if nom == "PC": pg.mouse.click(cx, cy)
-        else: pg.touchscreen.tap(cx, cy)
+        zoomer()
         pg.wait_for_timeout(300)
-        verifie("un second clic: la page entiere", pg.evaluate(ETAT)["zoom"] == 1, pg.evaluate(ETAT))
+        verifie("encore une fois: la page entiere", pg.evaluate(ETAT)["zoom"] == 1, pg.evaluate(ETAT))
 
         if nom == "PC":
             # 2. la molette sur la page entiere: elle tourne, sans zoomer

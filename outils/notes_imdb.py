@@ -31,6 +31,7 @@ et tout le reste du fichier, relu et reecrit tel quel.
 import contextlib
 import difflib
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -38,8 +39,10 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
+import zlib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,7 +52,24 @@ CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache-imdb")
 ACCOMPAGNEMENT = "bibliotheque.json"
 DOSSIERS_MEDIA = ("videos", "video")
 VIDEO_EXT = {"mp4", "m4v", "webm", "mov", "mkv", "ts", "m2ts", "avi", "flv", "ogv"}
-HORS_EPISODES = {"edits", "edit", "amv", "amvs"}
+HORS_EPISODES = {"edits", "edit", "amv", "amvs"}     # la meme liste que partager.HORS_EPISODES
+SANS_VIDEOS = {"scan", "scans"}                     # des dizaines de milliers de pages: pas un episode dedans
+
+# 06.12: les etiquettes qu'un nom de dossier porte en plus du titre, pour la
+# recherche IMDb et pour l'affichage du partage (partager.titre_lisible)
+ETIQUETTES = re.compile(r"[-_ .]?(?:2160p|1080p|720p|576p|480p|4k|uhd|hdr10|hdr|dv|x265|x264|h265|h264|hevc|10bits?|"
+                        r"bluray|bdrip|web-?dl|webrip|vostfr|vostf|vf|vo|multi-?subs?|multi|dual-?audio)(?=$|[-_ .])", re.I)
+
+
+def nom_propre(dossier):
+    """« mushoku-tensei-1080p-vostfr-multisub » -> « mushoku tensei »."""
+    t = dossier
+    while True:
+        u = ETIQUETTES.sub(" ", t)
+        if u == t:
+            break
+        t = u
+    return re.sub(r"[-_. ]+", " ", t).strip() or dossier
 
 _CURL = shutil.which("curl")
 
@@ -110,7 +130,7 @@ def episodes_locaux(dossier_serie):
     """Les chemins relatifs des episodes d'une serie, edits exclus."""
     out = []
     for base, dirs, fichiers in os.walk(dossier_serie):
-        dirs[:] = [d for d in dirs if d.lower() not in HORS_EPISODES]
+        dirs[:] = [d for d in dirs if d.lower() not in HORS_EPISODES and d.lower() not in SANS_VIDEOS]
         for f in fichiers:
             ext = f.rsplit(".", 1)[-1].lower() if "." in f else ""
             if ext in VIDEO_EXT:
@@ -130,10 +150,16 @@ def lire_json(chemin, defaut):
 
 
 def ecrire_json(chemin, donnees):
+    """Comme partager._ecrire: un temporaire propre a ce processus et a ce
+    fil, pousse sur le disque, puis mis en place d'un coup. Une coupure de
+    courant ne laisse pas une fiche vide, et deux mises a jour en meme temps
+    ne se marchent plus dessus."""
     os.makedirs(os.path.dirname(chemin), exist_ok=True)
-    tmp = chemin + ".tmp"
+    tmp = "%s.%d.%d.tmp" % (chemin, os.getpid(), threading.get_ident())
     with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(donnees, ensure_ascii=False, indent=2))
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, chemin)
 
 
@@ -167,8 +193,14 @@ def _par_curl(url, depuis, tmp):
     plus rien. curl est livre avec Windows depuis la 10, il fait donc l'affaire
     partout ou ce script tourne."""
     entetes = tmp + ".head"
-    cmd = [_CURL, "-sS", "-L", "--max-time", "600", "-o", tmp, "-D", entetes,
-           "-w", "%{http_code}", "-A", "bibliotheque/1.0"]
+    # pas de duree maximale (220 Mo sous 3 Mbit/s depassaient 10 min et
+    # repartaient de zero): on abandonne seulement une connexion qui ne
+    # s'etablit pas ou qui tombe sous 20 Ko/s pendant 45 s, et un morceau deja
+    # recu (.part) est repris la ou il s'etait arrete
+    cmd = [_CURL, "-sS", "-L", "--connect-timeout", "15", "--speed-limit", "20000", "--speed-time", "45",
+           "-o", tmp, "-D", entetes, "-w", "%{http_code}", "-A", "bibliotheque/1.0"]
+    if os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
+        cmd += ["-C", "-"]
     if depuis:
         cmd += ["-H", "If-Modified-Since: " + depuis]
     cmd.append(url)
@@ -194,7 +226,7 @@ def _par_urllib(url, depuis, tmp):
     if depuis:
         req.add_header("If-Modified-Since", depuis)
     try:
-        with urllib.request.urlopen(req, timeout=600) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             with open(tmp, "wb") as f:
                 while True:
                     bloc = r.read(1 << 20)
@@ -206,6 +238,20 @@ def _par_urllib(url, depuis, tmp):
         if e.code == 304:
             return 304, None
         raise
+
+
+def gzip_entier(chemin):
+    """Le fichier est-il une table IMDb entiere ? (en-tete « tconst », et le
+    controle de fin du gzip, qui ne se verifie qu'en lisant jusqu'au bout)"""
+    try:
+        with gzip.open(chemin, "rb") as f:
+            if not f.readline().startswith(b"tconst\t"):
+                return False
+            while f.read(1 << 24):
+                pass
+        return True
+    except (OSError, EOFError, ValueError, zlib.error):
+        return False
 
 
 def telecharger(nom, log):
@@ -236,7 +282,16 @@ def telecharger(nom, log):
             os.remove(tmp)
         except OSError:
             pass
-    elif code == 200 and os.path.getsize(tmp) > 0:
+    elif code in (200, 206) and os.path.getsize(tmp) > 0:
+        if not gzip_entier(tmp):
+            # coupe en route, ou repris sur un fichier qui avait change: le
+            # bon cache reste, et le morceau part (le prochain essai repart de zero)
+            log("%s : arrive abime, l'ancien est garde" % nom)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return dest if dispo else None
         log("%s : %.0f Mo recuperes" % (nom, os.path.getsize(tmp) / 1048576.0))
         os.replace(tmp, dest)
         if date:
@@ -256,12 +311,16 @@ def telecharger(nom, log):
 
 # ------------------------------------------------------- les tables -------
 
-def charger_notes(chemin):
-    """{ tconst : (note, nombre de votes) } — les votes servent a departager."""
+def charger_notes(chemin, garder=None):
+    """{ tconst : (note, nombre de votes) } — les votes servent a departager.
+    Avec garder (un ensemble de tconst), seulement ceux-la: 1,5 million de
+    lignes en memoire a chaque passe, pour quelques milliers d'utiles."""
     notes = {}
     with gzip.open(chemin, "rt", encoding="utf-8") as f:
         next(f, None)
         for ligne in f:
+            if garder is not None and ligne[:ligne.find("\t")] not in garder:
+                continue
             c = ligne.rstrip("\n").split("\t")
             if len(c) >= 3:
                 try:
@@ -331,10 +390,8 @@ def a_identifier(videos, series):
         if not any(saison_episode(r) for r in eps):
             continue
 
-        # « mushoku-tensei-720p-vostfr » -> « mushoku tensei »
-        propre = re.sub(r"[-_]?(720p|1080p|480p|2160p|vostfr|vf|vo|multi)\b", " ",
-                        dossier, flags=re.I)
-        out[dossier] = normaliser(propre)
+        # « mushoku-tensei-720p-vostfr-multisub » -> « mushoku tensei »
+        out[dossier] = normaliser(nom_propre(dossier))
     return out
 
 
@@ -491,70 +548,85 @@ def appliquer(videos, series, plan, notes, titres, log, bavard=False):
     touche, histoire que ce silence soit visible."""
     a = r = t = sans = 0
     for dossier, fiche in sorted(series.items()):
-        chemin = os.path.join(videos, dossier)
-        if not os.path.isdir(chemin):
+        try:
+            n = _appliquer_serie(videos, dossier, fiche, plan, notes, titres, log, bavard)
+        except Exception as e:
+            # une fiche de forme inattendue (une valeur qui n'est pas un nombre...):
+            # cette serie est sautee, les autres passent
+            log(couleur("laissee de cote :", "93") + " %s (%s)" % (dossier, e))
             continue
-        grille = plan.get(fiche["tconst"], {})
-        sc_chemin = os.path.join(chemin, ACCOMPAGNEMENT)
-        sc = lire_json(sc_chemin, None)
-        if sc is None and os.path.exists(sc_chemin):
-            # present mais illisible: le recreer vide effacerait tout le reste
-            log(couleur("illisible, laisse tel quel :", "91") + " " + dossier)
-            continue
-        if sc is None:
-            sc = {"version": 1, "serie": dossier}
-        elif not isinstance(sc, dict):
-            log(couleur("illisible, laisse tel quel :", "91") + " " + dossier)
-            continue
+        if n:
+            a, r, t, sans = a + n[0], r + n[1], t + n[2], sans + n[3]
+    return a, r, t, sans
 
-        # la note de la serie elle-meme: seulement si la case est vide
-        note_serie = None
-        if not isinstance(sc.get("note_imdb"), (int, float)):
-            note_serie = note_de(notes, fiche["tconst"])
-            if note_serie is not None:
-                a += 1
 
-        stock = dict(sc.get("notes_episodes_imdb") or {})
-        noms = dict(sc.get("titres_episodes") or {})
-        avant_n, avant_t = dict(stock), dict(noms)
-        orphelins = 0
+def _appliquer_serie(videos, dossier, fiche, plan, notes, titres, log, bavard):
+    a = r = t = sans = 0
+    chemin = os.path.join(videos, dossier)
+    if not os.path.isdir(chemin):
+        return None
+    grille = plan.get(fiche["tconst"], {})
+    sc_chemin = os.path.join(chemin, ACCOMPAGNEMENT)
+    sc = lire_json(sc_chemin, None)
+    if sc is None and os.path.exists(sc_chemin):
+        # present mais illisible: le recreer vide effacerait tout le reste
+        log(couleur("illisible, laisse tel quel :", "91") + " " + dossier)
+        return None
+    if sc is None:
+        sc = {"version": 1, "serie": dossier}
+    elif not isinstance(sc, dict):
+        log(couleur("illisible, laisse tel quel :", "91") + " " + dossier)
+        return None
 
-        for rel in (episodes_locaux(chemin) if grille else ()):
-            se = saison_episode(rel)
-            tc = grille.get("%d.%d" % se) if se else None
-            note = note_de(notes, tc) if tc else None
-            if note is None:
-                if rel not in stock:
-                    sans += 1
-                    orphelins += 1
-                continue
-            if rel not in stock:
-                stock[rel] = note
-                a += 1
-            elif abs(stock[rel] - note) >= ECART:
-                r += 1                            # differente, et on n'y touche pas
-            titre = titres.get(tc)
-            if titre and rel not in noms and not BOUCHE_TROU.match(titre.strip()):
-                noms[rel] = titre.strip()
-                t += 1
-
-        # Une saison entiere sans correspondance, c'est presque toujours une
-        # suite qu'IMDb compte comme une autre serie (Tokyo Ghoul √A,
-        # Steins;Gate 0). Autant le dire plutot que de laisser un trou muet.
-        if orphelins >= 5 and bavard:
-            log(couleur("sans note :", "93") + " %-38s %d episode(s) hors de la fiche %s"
-                % (dossier[:38], orphelins, fiche["tconst"]))
-
-        if stock == avant_n and noms == avant_t and note_serie is None:
-            continue
-        cles = {}
-        if stock != avant_n:
-            cles["notes_episodes_imdb"] = {k: stock[k] for k in sorted(stock)}
-        if noms != avant_t:
-            cles["titres_episodes"] = {k: noms[k] for k in sorted(noms)}
+    # la note de la serie elle-meme: seulement si la case est vide
+    note_serie = None
+    if not isinstance(sc.get("note_imdb"), (int, float)):
+        note_serie = note_de(notes, fiche["tconst"])
         if note_serie is not None:
-            cles["note_imdb"] = note_serie
-        ecrire_cles(sc_chemin, cles, sc)
+            a += 1
+
+    stock = {k: v for k, v in dict(sc.get("notes_episodes_imdb") or {}).items()
+             if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    noms = dict(sc.get("titres_episodes") or {})
+    avant_n, avant_t = dict(stock), dict(noms)
+    orphelins = 0
+
+    for rel in (episodes_locaux(chemin) if grille else ()):
+        se = saison_episode(rel)
+        tc = grille.get("%d.%d" % se) if se else None
+        note = note_de(notes, tc) if tc else None
+        if note is None:
+            if rel not in stock:
+                sans += 1
+                orphelins += 1
+            continue
+        if rel not in stock:
+            stock[rel] = note
+            a += 1
+        elif abs(stock[rel] - note) >= ECART:
+            r += 1                            # differente, et on n'y touche pas
+        titre = titres.get(tc)
+        if titre and rel not in noms and not BOUCHE_TROU.match(titre.strip()):
+            noms[rel] = titre.strip()
+            t += 1
+
+    # Une saison entiere sans correspondance, c'est presque toujours une
+    # suite qu'IMDb compte comme une autre serie (Tokyo Ghoul √A,
+    # Steins;Gate 0). Autant le dire plutot que de laisser un trou muet.
+    if orphelins >= 5 and bavard:
+        log(couleur("sans note :", "93") + " %-38s %d episode(s) hors de la fiche %s"
+            % (dossier[:38], orphelins, fiche["tconst"]))
+
+    if stock == avant_n and noms == avant_t and note_serie is None:
+        return a, r, t, sans
+    cles = {}
+    if stock != avant_n:
+        cles["notes_episodes_imdb"] = {k: stock[k] for k in sorted(stock)}
+    if noms != avant_t:
+        cles["titres_episodes"] = {k: noms[k] for k in sorted(noms)}
+    if note_serie is not None:
+        cles["note_imdb"] = note_serie
+    ecrire_cles(sc_chemin, cles, sc)
     return a, r, t, sans
 
 
@@ -751,6 +823,59 @@ def moitie_anglaise(titre):
     return titre
 
 
+def titres_par_tvmaze(videos, series, plan, voulus):
+    """Les titres des episodes voulus, pris chez TVmaze (deux petits appels par
+    serie, gardes trois jours) quand sa numerotation est la notre: au moins
+    trois titres deja en place y retombent, pour moitie, au meme endroit.
+    Rend ({tconst: titre}, les voulus qu'il reste a chercher chez IMDb)."""
+    fichier = os.path.join(CACHE, "tvmaze.json")
+    cache = lire_json(fichier, {})
+    titres, reste = {}, set(voulus)
+    for dossier, fiche in series.items():
+        ici = {tc: cle for cle, tc in plan.get(fiche["tconst"], {}).items() if tc in reste}
+        if not ici:
+            continue
+        en = titres_tvmaze(fiche["tconst"], cache)
+        if not en:
+            continue
+        sc = lire_json(os.path.join(videos, dossier, ACCOMPAGNEMENT), {})
+        deja = sc.get("titres_episodes") if isinstance(sc, dict) else None
+        temoins = []
+        for rel, t in (deja or {}).items():
+            se = saison_episode(rel)
+            if se and "%d.%d" % se in en:
+                temoins.append((t, en["%d.%d" % se]))
+        pareils = sum(normaliser(a) == normaliser(b) for a, b in temoins)
+        if len(temoins) < 3 or pareils < len(temoins) / 2:
+            continue                              # numerotee autrement: la table d'IMDb tranchera
+        for tc, cle in ici.items():
+            if en.get(cle):
+                titres[tc] = en[cle]
+                reste.discard(tc)
+    if cache:
+        ecrire_json(fichier, cache)
+    return titres, reste
+
+
+def signature_passe(videos, chemin_notes, fichier_series):
+    """Ce dont depend une passe: la table des notes, les series reconnues, les
+    episodes presents, la semaine (les dossiers essayes en vain sont
+    retentes chaque semaine). Inchangee: rien a faire."""
+    h = hashlib.sha1()
+    for chemin in (chemin_notes, fichier_series):
+        try:
+            st = os.stat(chemin)
+            h.update(("%s|%d|%d;" % (chemin, st.st_size, st.st_mtime_ns)).encode("utf-8"))
+        except OSError:
+            h.update(b"-;")
+    h.update(("%d|%d;" % (int(time.time() // (7 * 86400)), ESSAIS_VERSION)).encode("utf-8"))
+    for d in sorted(os.listdir(videos)):
+        chemin = os.path.join(videos, d)
+        if os.path.isdir(chemin):
+            h.update(("%s:%s;" % (d, ",".join(episodes_locaux(chemin)))).encode("utf-8"))
+    return h.hexdigest()
+
+
 def charger_titres(chemin, voulus):
     out = {}
     with gzip.open(chemin, "rt", encoding="utf-8") as f:
@@ -773,9 +898,13 @@ def maj(complet=False, log=print):
     if not chemin_notes:
         log("pas de notes disponibles, on passe")
         return None
-    notes = charger_notes(chemin_notes)
 
     fichier_series = os.path.join(CACHE, "series.json")
+    # 06.9: rien n'a change depuis la derniere passe (meme table, memes
+    # episodes): le lancement ne relit pas 1,5 million de lignes pour rien
+    signature = signature_passe(videos, chemin_notes, fichier_series)
+    if not complet and lire_json(os.path.join(CACHE, "meta.json"), {}).get("passe") == signature:
+        return 0, 0, 0, 0
     fichier_plan = os.path.join(CACHE, "episodes.json")
     series = lire_json(fichier_series, {})
     plan = lire_json(fichier_plan, {})
@@ -810,9 +939,14 @@ def maj(complet=False, log=print):
                     and time.time() - e.get("vu", 0) < 7 * 86400:
                 del manquantes[d]
     exacts, par_tvmaze = {}, {}
+    # toute la table seulement pour reconnaitre une serie; sinon ses series et
+    # leurs episodes suffisent (charges plus bas, une fois le plan connu)
+    notes = charger_notes(chemin_notes) if manquantes else None
+    noms_ok = plan_ok = True
     if manquantes:
         log("nouvelle(s) serie(s) : %s" % ", ".join(sorted(manquantes)))
         chemin_noms = telecharger(NOMS, log)
+        noms_ok = bool(chemin_noms)
         if chemin_noms:
             lots = candidats_series(chemin_noms, manquantes, notes, exacts)
         # TVmaze, interroge sur le nom du dossier: sa fiche rejoint les candidates
@@ -863,6 +997,7 @@ def maj(complet=False, log=print):
         quoi = sorted(set(inconnus)) or sorted(lots)
         log("a revoir (%d) : %s%s" % (len(quoi), ", ".join(quoi[:4]), " ..." if len(quoi) > 4 else ""))
         chemin_eps = telecharger(EPISODES, log)
+        plan_ok = bool(chemin_eps)
         if chemin_eps:
             parents = {f["tconst"] for f in series.values()}
             parents |= {f[0] for lot in lots.values() for f in lot}
@@ -878,7 +1013,8 @@ def maj(complet=False, log=print):
         for d in manquantes:
             if d in series:
                 essais.pop(d, None)
-            else:
+            elif noms_ok and plan_ok:
+                # 06.39: un telechargement rate n'est pas un essai: pas une semaine d'attente pour ca
                 essais[d] = {"eps": len(episodes_locaux(os.path.join(videos, d))), "vu": time.time(), "v": ESSAIS_VERSION}
         ecrire_json(fichier_essais, essais)
         # le plan a servi a departager: on n'en garde que les series retenues
@@ -900,17 +1036,25 @@ def maj(complet=False, log=print):
     # Les titres: tous en mode complet; sinon ceux des episodes qui n'ont pas
     # encore de note — les nouveaux. Avant, un episode ajoute recevait sa note
     # mais jamais son titre. Une fois note il sort du lot: pas de seconde fois.
+    if notes is None:
+        notes = charger_notes(chemin_notes, {f["tconst"] for f in series.values()} |
+                              {tc for g in plan.values() for tc in g.values()})
     titres = {}
     if complet:
         voulus = {tc for g in plan.values() for tc in g.values()}
     else:
         voulus = set(nouveaux_episodes(videos, series, plan, notes))
+        if voulus:
+            try:
+                titres, voulus = titres_par_tvmaze(videos, series, plan, voulus)
+            except Exception:
+                titres = {}
     noms_pris = False
     if voulus:
         chemin_noms = telecharger(NOMS, log)
         if chemin_noms:
             noms_pris = True
-            titres = charger_titres(chemin_noms, voulus)
+            titres.update(charger_titres(chemin_noms, voulus))
 
     res = appliquer(videos, series, plan, notes, titres, log, bavard=complet)
     # les titres qu'IMDb n'a qu'en japonais romanise: l'anglais de TVmaze
@@ -926,6 +1070,12 @@ def maj(complet=False, log=print):
             os.remove(os.path.join(CACHE, NOMS))
         except OSError:
             pass
+    # la passe est faite: la prochaine, sans rien de neuf, n'aura rien a relire
+    # (pas si une serie reste a reconnaitre: elle a ses propres essais)
+    if not a_identifier(videos, series) or all(d in essais for d in a_identifier(videos, series)):
+        meta = lire_json(os.path.join(CACHE, "meta.json"), {})
+        meta["passe"] = signature_passe(videos, chemin_notes, fichier_series)
+        ecrire_json(os.path.join(CACHE, "meta.json"), meta)
     return res
 
 
@@ -933,6 +1083,11 @@ def maj(complet=False, log=print):
 
 def main():
     os.system("")
+    for flux in (sys.stdout, sys.stderr):        # 06.17: un nom japonais dans une sortie redirigee
+        try:
+            flux.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     complet = "--complet" in sys.argv
     print()
     print(couleur("  Notes IMDb des episodes", "1;95"))

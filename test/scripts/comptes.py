@@ -11,7 +11,7 @@ def verifie(nom, cond, detail=""):
     print(("  OK   " if cond else "  ECHEC") + " " + nom + ("  " + str(detail) if detail != "" else ""))
 T = tempfile.mkdtemp(prefix="netflox-comptes-")
 shutil.copy(os.path.join(partager.RACINE, "index.html"), T)
-shutil.copytree(os.path.join(partager.RACINE, "js"), os.path.join(T, "js"))
+shutil.copytree(os.path.join(partager.RACINE, "js"), os.path.join(T, "js")); shutil.copytree(os.path.join(partager.RACINE, "css"), os.path.join(T, "css"))
 S1 = os.path.join(T, "videos", "serie-test", "saison1"); os.makedirs(S1)
 for n in (1, 2, 3): open(os.path.join(S1, "serie-test_%d.mp4" % n), "wb").write(b"x")
 partager.RACINE = T
@@ -58,6 +58,9 @@ with sync_playwright() as p:
     print("2. le meme ami, sur un nouveau lien (navigateur vierge)")
     n = ami(b, 2)
     n.wait_for_timeout(1800)
+    verifie("rien ne s'impose au chargement", "compte" not in (n.locator("#toast").inner_text() or "").lower())
+    # l'invitation attend un premier geste qui merite d'etre garde (une note, Ma liste...)
+    n.evaluate("() => inviterCompte()"); n.wait_for_timeout(1300)
     verifie("on lui propose de se connecter", "compte" in (n.locator("#toast").inner_text() or "").lower())
     remplir(n, "connexion", "max", "mauvais")
     verifie("mauvais mot de passe refuse", "incorrect" in n.locator(".cp-err").inner_text())
@@ -67,7 +70,8 @@ with sync_playwright() as p:
     verifie("et son identifiant de vote", n.evaluate("() => inviteId()") == id_a)
     n.click("#btnCompte"); n.wait_for_timeout(200)
     n.screenshot(path=os.path.join(OUT, "3-panneau-connecte.png"), clip={"x": 880, "y": 0, "width": 400, "height": 260})
-    n.click('[data-cp="deconnexion"]'); n.wait_for_timeout(600)
+    n.click('[data-cp="deconnexion"]'); n.wait_for_timeout(200)
+    n.click('[data-cp="deconnexion-ok"]'); n.wait_for_timeout(600)
     verifie("deconnexion", not n.evaluate("() => COMPTE.actif") and n.evaluate("async () => (await (await fetch('__moi')).json()).compte") is None)
 
     print("3. abus")
@@ -85,7 +89,7 @@ with sync_playwright() as p:
     r = urllib.request.Request(URL + "__compte/inscription", data=json.dumps({"pseudo": "Lea", "mdp": "abcdefgh"}).encode(), method="POST",
                                headers={"Content-Type": "application/json", "Cf-Visitor": '{"scheme":"https"}', "Cf-Connecting-Ip": "203.0.113.9"})
     sc = urllib.request.urlopen(r).headers.get("Set-Cookie")
-    verifie("cookie: HttpOnly, SameSite, Secure en https", all(x in sc for x in ("HttpOnly", "SameSite=Lax", "Secure", "Max-Age=31536000")), sc.split(";", 1)[1])
+    verifie("cookie: HttpOnly, SameSite, Secure en https", all(x in sc for x in ("HttpOnly", "SameSite=Lax", "Secure", "Max-Age=%d" % partager.SESSION_DUREE)), sc.split(";", 1)[1])
     b.close()
 srv.shutdown()
 shutil.rmtree(T, ignore_errors=True)

@@ -13,8 +13,9 @@
  * Le hasard aussi est une doublure, a graine fixe: les verifications portent
  * sur des maximums tires de centaines de fils, et un tirage malchanceux sur
  * seize faisait echouer « jamais un bloc » sans que rien n'ait change. Meme
- * graine, meme resultat; GRAINE=n pour en essayer une autre. Code de sortie
- * 1 au premier echec, pour qu'un script appelant le voie.
+ * graine, meme resultat; GRAINE=n pour en essayer une autre. Tout tourne
+ * jusqu'au bout, puis le code de sortie vaut 1 s'il y a eu un echec, pour
+ * qu'un script appelant le voie.
  */
 const fs = require('fs');
 const path = require('path');
@@ -64,12 +65,24 @@ const CONSTANTES = ['ED_REF_TOUR', 'ED_DUREE_MED', 'ED_ALPHA', 'ED_DEMI_VIE', 'E
   'ED_NEUTRE', 'ED_BRUIT', 'ED_POIDS_MIN', 'ED_POIDS_MAX', 'ED_BONUS_NEUF',
   'ED_INCERTITUDE', 'ED_PART_TEMPS', 'ED_PART_FIN', 'ED_JAIME_EDIT', 'ED_JAIME_SATURE',
   'ED_PART_QUALITE', 'ED_PART_FRAICHEUR', 'ED_PART_SUIVI', 'ED_WARP', 'ED_DISPERSION_MIN',
-  'ED_DWELL_MIN', 'ED_SAUT_MAX', 'ED_FIN_PROCHE', 'ED_ECRITURE'];
+  'ED_DWELL_MIN', 'ED_SAUT_MAX', 'ED_FIN_PROCHE', 'ED_ECRITURE', 'ED_PART_IMPRESSION',
+  'ED_IMPRESSION', 'ED_PURGE_JOURS'];
 const FONCTIONS = ['edPlafondPasse', 'edExposition', 'edUsure', 'edAttrait', 'edMesure',
   'edAime', 'edQualiteOeuvre', 'edFraicheurOeuvre', 'edPriorite', 'edGammas',
   'melangerPondere', 'fileEdits', 'edStats', 'edStatsMarquer', 'edStatsEcrire',
   'edStatDe', 'edDwellDebut', 'edDwellMarche', 'edDwellArret', 'edDwellAvance',
-  'edDwellEchec', 'edDwellFin'];
+  'edDwellEchec', 'edDwellFin', 'edVieilli', 'edImpression', 'edDwellCharge', 'momentDuCoeur',
+  'edPurgerStats', 'edCasse', 'edVus', 'edMarquerVu', 'filtrerSpoils', 'prioriserDebloques',
+  'episodesParCourt', 'episodeDebloque', 'horsSuite', 'suitePrincipale', 'aUneSuite',
+  'calculerDernierVu', 'seasonRank'];
+/* Les tables d'une page: ce que filtrerSpoils lit (series, progression,
+   annotations). Rempli par chaque test. */
+let PROG = {}, SPOILS = {};
+globalThis.S = { byKey: new Map(), animes: [] };
+globalThis.getProgress = (ep) => PROG[ep.rel] || null;
+globalThis.spoilMap = () => SPOILS;
+globalThis.edCtx = null;
+globalThis.edVusCache = null;
 
 // ---- doublures: un magasin en memoire, une horloge qu'on avance a la main ----
 let MEM = {};
@@ -100,6 +113,7 @@ const CODE = [
   ...CONSTANTES.map((c) => ligne('const ' + c).replace('const ' + c, 'globalThis.' + c)),
   declaration('let edDwellRel = null,'),
   declaration('let edStatsSale = false,'),
+  ...['edJetes', 'edParCourt', 'suites'].map((c) => declaration('const ' + c + ' = new').replace('const ' + c, 'globalThis.' + c)),
   ...FONCTIONS.map((f) => bloc('function ' + f + '(')),
 ].join('\n');
 if (process.env.DUMP) { console.log(CODE); process.exit(0); }
@@ -284,19 +298,24 @@ console.log('=========== 7. couverture : aucune serie entassee ni exclue =======
     stats[e.rel] = e.anime === 'MT'
       ? { n: 3, t: 3 * p12, c: 3, d: 12, ko: 0, j: 1 }        // adoree ET aimee
       : { n: 3, t: 0, c: 0, d: 12, ko: 0, j: 0 };
-  let suiteMax = 0, absente = 0, partFin = 0, partTete = 0;
+  let suiteMax = 0, absente = 0, partFin = 0, partTete = 0, courtes = 0;
   const N = 300;
   for (let k = 0; k < N; k++) {
     const l = fileEdits(edits, {}, { stats, commences: { MT: 1 } }).list;
-    let c = 0;
-    for (const e of l) { if (e.anime === 'MT') { c++; suiteMax = Math.max(suiteMax, c); } else c = 0; }
+    let c = 0, m = 0;
+    for (const e of l) { if (e.anime === 'MT') { c++; m = Math.max(m, c); } else c = 0; }
+    suiteMax = Math.max(suiteMax, m);
+    if (m <= 6) courtes++;
     const fin = l.slice(200);
     if (!fin.some((e) => e.anime === 'MT')) absente++;
     partFin += fin.filter((e) => e.anime === 'MT').length / fin.length;
     partTete += l.slice(0, 10).filter((e) => e.anime === 'MT').length / 10;
   }
-  verif('jamais un bloc, meme poussee au maximum', suiteMax <= 6,
-        'plus longue suite = ' + suiteMax + ' (70 edits sur 250, soit 28 %)');
+  /* Le maximum sur 300 tirages depend de la graine (6 avec celle-ci, 7 avec
+     GRAINE=8): la limite dure est a 7, et 95 % des fils restent a 6 ou moins. */
+  verif('jamais un bloc, meme poussee au maximum', suiteMax <= 7 && courtes / N >= 0.95,
+        'plus longue suite = ' + suiteMax + ', ' + (courtes / N * 100).toFixed(0)
+        + ' % des fils a 6 ou moins (70 edits sur 250, soit 28 %)');
   verif('jamais absente du dernier cinquieme', absente === 0,
         (partFin / N * 100).toFixed(0) + ' % du dernier cinquieme');
   verif('mais nettement plus dense en tete', partTete / N > 0.4,
@@ -383,6 +402,141 @@ passage('k3', 20, (v) => { v.demarrer(); v.jouer(10, 1); });
 verif('rien n est ecrit pendant le defilement', MEM['edstats'] === undefined);
 edStatsEcrire();
 verif('tout est ecrit quand le fil se calme', MEM['edstats'] && MEM['edstats']['k3'] !== undefined);
+
+console.log('');
+console.log('=========== 12. un film vu ne devoile pas la serie ================');
+/* Une serie de trois episodes et un film, range apres eux (seasonRank). */
+function serieTest(key, saisons) {
+  const a = { key, title: key, episodes: [], seasons: new Map(), edits: [], seasonList: [] };
+  for (const [sk, n] of saisons) {
+    const s = { key: sk, rank: seasonRank(sk), eps: [] };
+    a.seasons.set(sk, s); a.seasonList.push(s);
+    for (let i = 1; i <= n; i++) {
+      const ep = { rel: key + '/' + sk + '/e_' + i + '.mp4', anime: key, seasonKey: sk, ep: sk === 'film' ? null : i };
+      s.eps.push(ep); a.episodes.push(ep);
+    }
+  }
+  a.episodes.forEach((e, i) => { e.idx = i; });
+  return a;
+}
+function poserSeries(...l) {
+  S.byKey = new Map(l.map((a) => [a.key, a])); S.animes = l;
+}
+{
+  const a = serieTest('JJK', [['saison1', 3], ['film', 1]]);
+  const e1 = { rel: 'JJK/edits/1.mp4', anime: 'JJK' }, e2 = { rel: 'JJK/edits/2.mp4', anime: 'JJK' },
+        e3 = { rel: 'JJK/edits/3.mp4', anime: 'JJK' };
+  a.edits = [e1, e2, e3];
+  poserSeries(a);
+  SPOILS = { 'JJK/edits/1.mp4': 'saison1/e_1.mp4', 'JJK/edits/3.mp4': 'film/e_1.mp4' };   // e2: pas annote
+  MEM = {}; edVusCache = null; edCtx = null;
+  PROG = { 'JJK/film/e_1.mp4': { done: true } };
+  let g = filtrerSpoils(a.edits).garder.map((e) => e.rel);
+  verif('film vu, saison 1 pas vue : seul l edit du film sort',
+        g.length === 1 && g[0] === e3.rel, g.join(', ') || '(aucun)');
+  PROG = { 'JJK/saison1/e_1.mp4': { done: true }, 'JJK/saison1/e_2.mp4': { done: true }, 'JJK/saison1/e_3.mp4': { done: true } };
+  g = filtrerSpoils(a.edits).garder.map((e) => e.rel);
+  verif('saison finie sans le film : les non annotes sortent, pas celui du film',
+        g.includes(e1.rel) && g.includes(e2.rel) && !g.includes(e3.rel), g.join(', '));
+  verif('la page de l episode du film reste verrouillee', !episodeDebloque(a.episodes[3]) && episodeDebloque(a.episodes[1]));
+
+  console.log('');
+  console.log('=========== 13. un edit vu quand il etait permis le reste =========');
+  edCtx = { permis: new Set([e2.rel]) };
+  edMarquerVu(e2.rel);
+  const b = serieTest('JJK', [['saison1', 3], ['saison2', 2], ['film', 1]]);   // une saison arrive
+  b.edits = a.edits;
+  poserSeries(b);
+  g = filtrerSpoils(b.edits).garder.map((e) => e.rel);
+  verif('une saison ajoutee ne recache pas un edit deja vu', g.includes(e2.rel) && edVus()[e2.rel] === 2, g.join(', '));
+  MEM.edvus = { [e2.rel]: 1 }; edVusCache = null;
+  g = filtrerSpoils(b.edits).garder.map((e) => e.rel);
+  verif('devoile expres (vu a 1) : il se recache', !g.includes(e2.rel));
+
+  console.log('');
+  console.log('=========== 14. en tete : seulement ce qui vient d etre debloque ==');
+  MEM = {}; edVusCache = null;
+  poserSeries(a);
+  SPOILS = { 'JJK/edits/1.mp4': 'saison1/e_1.mp4', 'JJK/edits/2.mp4': 'saison1/e_3.mp4' };
+  PROG = { 'JJK/saison1/e_1.mp4': { done: true }, 'JJK/saison1/e_2.mp4': { done: true }, 'JJK/saison1/e_3.mp4': { done: true } };
+  const place = filtrerSpoils([e1, e2]).place;
+  const l0 = prioriserDebloques([e1, e2], place, -1).map((e) => e.rel);
+  const l1 = prioriserDebloques([e1, e2], place, 1).map((e) => e.rel);
+  verif('premiere ouverture : les deux, du plus avance au moins avance', l0[0] === e2.rel && l0[1] === e1.rel, l0.join(', '));
+  const l2 = prioriserDebloques([e1, e2], place, 2).map((e) => e.rel);
+  verif('depuis l episode 2 : seul l episode 3 passe devant', l1[0] === e2.rel && l1[1] === e1.rel);
+  verif('rien de neuf depuis : l ordre de l algorithme tient', l2[0] === e1.rel && l2[1] === e2.rel, l2.join(', '));
+}
+
+console.log('');
+console.log('=========== 15. la nouveaute revient avec le temps ================');
+{
+  const vu = { n: 1, t: edPlafondPasse(12), tb: 12, c: 1, d: 12, ko: 0, j: 0, at: HORLOGE - 90 * JOUR };
+  const frais = Object.assign({}, vu, { at: HORLOGE });
+  // deux demi-vies: il ne reste qu'un quart de l'usure, la nouveaute revient
+  verif('vu une fois il y a 90 jours : il ne reste qu un quart de l usure',
+        pres(edUsure(edVieilli(vu, HORLOGE)), edUsure(frais) / 4, 1e-6),
+        edUsure(frais).toFixed(3) + ' -> ' + edUsure(edVieilli(vu, HORLOGE)).toFixed(3));
+  const { edits, stats } = catalogue({ A: 30 });
+  edits.forEach((e, i) => { stats[e.rel] = Object.assign({}, i < 15 ? vu : frais); });
+  const r = rangsMoyens(edits, stats, { commences: {} }, 800);
+  const vieux = edits.slice(0, 15).reduce((s, e) => s + r[e.rel], 0) / 15;
+  const recents = edits.slice(15).reduce((s, e) => s + r[e.rel], 0) / 15;
+  verif('dans le fil, les vus il y a longtemps passent devant les vus hier', vieux < recents - 3,
+        'vus il y a 90 j : ' + vieux.toFixed(1) + '   vus a l instant : ' + recents.toFixed(1) + ' / 30');
+}
+
+console.log('');
+console.log('=========== 16. zappe avant de demarrer : une impression ==========');
+{
+  MEM = {}; edStatsCache = null;
+  edDwellDebut({ rel: 'z1' }); avancer(1000); edDwellFin();
+  const z1 = edStats()['z1'];
+  verif('fichier lent : un peu d usure, l attrait intact', z1 && z1.im === 1 && z1.n === 0 && edUsure(z1) > 0,
+        z1 ? 'im=' + z1.im + ' n=' + z1.n : 'rien');
+  edDwellDebut({ rel: 'z2' }); edDwellCharge(); avancer(1000); edDwellFin();
+  const z2 = edStats()['z2'];
+  verif('video prete et zappee : une demi-observation', z2 && z2.n === 0.5 && edAttrait(z2) < edAttrait(undefined),
+        z2 ? 'n=' + z2.n + ' attrait=' + edAttrait(z2).toFixed(3) : 'rien');
+  edDwellDebut({ rel: 'z3' }); avancer(200); edDwellFin();
+  verif('un passage eclair ne compte pas', edStats()['z3'] === undefined);
+}
+
+console.log('');
+console.log('=========== 17. la purge ne jette ni coeur ni absent recent =======');
+{
+  MEM = {}; edStatsCache = null; edJetes.clear();
+  const a = serieTest('A', [['saison1', 1]]), b = serieTest('B', [['saison1', 1]]);
+  a.edits = [{ rel: 'A/edits/1.mp4', anime: 'A' }];
+  b.edits = [{ rel: 'B/edits/1.mp4', anime: 'B' }];
+  poserSeries(a, b);
+  MEM.edstats = { 'A/edits/1.mp4': { n: 1 }, 'B/edits/1.mp4': { n: 1 },
+                  'C/edits/aime.mp4': { n: 1, j: 5, jt: 5 }, 'C/edits/x.mp4': { n: 2 } };
+  edPurgerStats();
+  verif('un coeur absent reste, un absent est seulement note',
+        edStats()['C/edits/aime.mp4'] && edStats()['C/edits/x.mp4'] && edStats()['C/edits/x.mp4'].abs === HORLOGE);
+  poserSeries(a);                                     // un seul dossier glisse dans la page
+  edPurgerStats();
+  verif('une bibliotheque plus petite ne juge rien', !edStats()['B/edits/1.mp4'].abs);
+  poserSeries(a, b);
+  avancer(61 * JOUR);
+  edPurgerStats();
+  verif('absent depuis 61 jours : jete (le coeur, jamais)',
+        !edStats()['C/edits/x.mp4'] && !!edStats()['C/edits/aime.mp4']);
+}
+
+console.log('');
+console.log('=========== 18. deux onglets ne s ecrasent plus leurs coeurs ======');
+{
+  MEM = {}; edStatsCache = null; edJetes.clear();
+  edStatDe('k').n = 1; edStatDe('k').at = HORLOGE;         // cet onglet: une mesure
+  edStatsMarquer();
+  // pendant ce temps, l'autre onglet aime l'edit et range la table
+  MEM.edstats = { k: { n: 1, at: HORLOGE - 1000, j: HORLOGE + 5, jt: HORLOGE + 5 }, autre: { n: 3, at: 1 } };
+  edStatsEcrire();
+  verif('le coeur pose dans l autre onglet survit a notre ecriture',
+        MEM.edstats.k.j === HORLOGE + 5 && MEM.edstats.autre && MEM.edstats.k.at === HORLOGE);
+}
 
 console.log('');
 console.log('==================================================================');

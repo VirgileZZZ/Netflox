@@ -17,6 +17,14 @@ let svZoom = 1, svOx = 0, svOy = 0;          // zoom et décalage de la page cou
 const SV_MAX = 6, SV_MIN = 1;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+/* Defilements doux, sauf pour qui a demande moins de mouvement. */
+const douxOuNon = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+/* Chaque rendu prend un numero; apres chaque attente, celui qui n'est plus le
+   dernier s'arrete sans rien poser — tirer le curseur de 10 a 150 laissait
+   sinon la page d'un rendu plus lent sous le compteur « 150 ». closeScan en
+   prend un aussi. */
+let svRendu = 0, svRenduCle = '';
+const svPerime = (n, ctx) => n !== svRendu || svCtx !== ctx || SV.hidden;
 
 /** Applique zoom et décalage à la page affichée, en la gardant dans le cadre. */
 function applyZoom(){
@@ -57,7 +65,7 @@ function clampPan(img){
 /** Zoome en gardant sous le curseur le point de l'image qui s'y trouvait. */
 function zoomAt(clientX, clientY, next){
   const target = clamp(next, SV_MIN, SV_MAX);
-  if (scanMode() === 'scroll'){ svZoom = target; applyZoom(); return; }
+  if (scanMode() === 'scroll'){ zoomDefilement(target); return; }
   const img = $('#svStage .sv-page img');
   if (!img){ svZoom = target; return; }
   const r = img.getBoundingClientRect();      // ce qui est affiché maintenant
@@ -69,7 +77,33 @@ function zoomAt(clientX, clientY, next){
   svOy = clientY - L.top  - fy * L.height * svZoom;
   applyZoom();
 }
-function resetZoom(){ svZoom = 1; svOx = svOy = 0; applyZoom(); }
+/* En defilement, le zoom agrandit toute la colonne: la page lue (au tiers haut
+   de l'ecran) garde son point sous les yeux, et les cases deja videes suivent
+   le rapport — elles gardaient leur hauteur de l'ancien zoom, et tout sautait
+   en remontant. */
+function zoomDefilement(target){
+  const stage = $('#svStage');
+  const avant = svZoom;
+  const i = pageSousLaVue();
+  const slot = i >= 0 ? stage.querySelector('[data-i="' + i + '"]') : null;
+  const ligne = stage.getBoundingClientRect().top + stage.clientHeight / 3;
+  let frac = 0;
+  if (slot){ const r = slot.getBoundingClientRect(); frac = r.height ? (ligne - r.top) / r.height : 0; }
+  svZoom = target;
+  if (avant !== target){
+    const rapport = target / avant;
+    $$('.sv-slot', stage).forEach(s => { if (s.style.height) s.style.height = (parseFloat(s.style.height) * rapport) + 'px'; });
+  }
+  applyZoom();
+  if (slot){
+    const r = slot.getBoundingClientRect();     // la mise en page refaite au nouveau zoom
+    stage.scrollTop += (r.top + frac * r.height) - ligne;
+  }
+}
+function resetZoom(){
+  if (scanMode() === 'scroll'){ zoomDefilement(1); return; }
+  svZoom = 1; svOx = svOy = 0; applyZoom();
+}
 /* Le zoom d'un clic: 200 % d'un coup, la ou on vise. Un deuxieme clic rend
    la page entiere. Avant, chaque clic montait d'un cran (200, 300, 450, 600 %)
    et il fallait aller au bout pour revenir. */
@@ -101,6 +135,18 @@ async function pageUrl(img){
   svUrls.set(img.rel, src.url);
   return src.url;
 }
+/** Vrai si une image affichee utilise encore l'URL de cette page. */
+function urlEnService(rel){
+  for (const im of $$('#svStage img')) if (im.dataset.rel === rel) return true;
+  return false;
+}
+/** Une page arrivee apres coup (lecteur ferme, autre chapitre): rendue tout de suite. */
+function rendreSiInutile(rel){
+  if (!svCtx || !urlEnService(rel)){
+    const i = svCtx ? svCtx.c.pages.findIndex(p => p.rel === rel) : -1;
+    if (i < 0 || (scanMode() === 'page' && (i < svPage - 2 || i > svPage + 4))) trimPage(rel);
+  }
+}
 /** Libère une page. */
 function trimPage(rel){
   const url = svUrls.get(rel);
@@ -119,8 +165,13 @@ function trimPages(keep){
 async function openScan(spec, startPage){
   const hit = findChapter(spec);
   if (!hit) return toast('Chapitre introuvable', 'bad');
+  // le chapitre qu'on quitte garde sa derniere page (la minuterie l'aurait
+  // ecrite sous le nouveau)
+  if (svCtx){ clearTimeout(svSaveT); saveScanPos(); }
+  const etaitCache = SV.hidden;
   svCtx = hit;
   SV.hidden = false;
+  if (etaitCache) prendreFocus(SV);
   document.body.style.overflow = 'hidden';
   $('#svEnd').hidden = true;
   $('#svTitle').textContent = hit.c.title;
@@ -130,35 +181,76 @@ async function openScan(spec, startPage){
   const saved = startPage != null ? startPage : (pos ? pos.p : 0);
   svPage = Math.max(0, Math.min(hit.c.pages.length - 1, saved));
   paintScanMode();
+  // le sens vient de la categorie, pas d'un choix: on le dit une fois par serie
+  if (!sensRetenu(hit.a) && sensParDefaut(hit.a) === 'rtl' && !store.get('svDirDit.' + hit.a.key, false)){
+    store.set('svDirDit.' + hit.a.key, true);
+    toast('Sens manga : de droite à gauche. Le bouton « Manga » en haut le change.');
+  }
   await renderScan();
   svPoke();
 }
 function scanMode(){ return store.get('svMode', 'page'); }
-function scanDir(){ return store.get('svDir', 'ltr'); }
+/* Le sens de lecture, retenu par serie: un manga se lit de droite a gauche,
+   une BD ou un webtoon de gauche a droite. Une serie jamais reglee prend le
+   sens de sa categorie (« Manga » -> droite a gauche), a defaut le dernier
+   sens choisi ailleurs. */
+function sensParDefaut(a){
+  const cats = a ? catsOf(a.key).map(normaliserTexte) : [];
+  if (cats.some(c => /\bmanga\b/.test(c))) return 'rtl';
+  if (cats.some(c => /\b(manhwa|webtoon|manhua|comics?|bd)\b/.test(c))) return 'ltr';
+  return store.get('svDir', 'ltr') === 'rtl' ? 'rtl' : 'ltr';
+}
+function sensRetenu(a){
+  const s = a ? store.get('svDir.' + a.key, null) : null;
+  return s === 'rtl' || s === 'ltr' ? s : null;
+}
+function scanDir(){
+  const a = svCtx && svCtx.a;
+  return sensRetenu(a) || sensParDefaut(a);
+}
+const ICO_SENS = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h6.5A2.5 2.5 0 0 1 12 6v8.5a1.5 1.5 0 0 0-1.5-1.5H3z"/><path d="M21 3.5h-6.5A2.5 2.5 0 0 0 12 6v8.5a1.5 1.5 0 0 1 1.5-1.5H21z"/><path d="M6 19.5h12m-3.2-3 3.2 3-3.2 3"/></svg>';
 function paintScanMode(){
+  const rtl = scanDir() === 'rtl';
   $('#svMode').textContent = scanMode() === 'page' ? 'Page' : 'Défilement';
-  $('#svDir').textContent  = scanDir() === 'ltr' ? '→' : '←';
+  $('#svDir').innerHTML = ICO_SENS + '<span>' + (rtl ? 'Manga' : 'Classique') + '</span>';
+  $('#svDir').classList.toggle('rtl', rtl);
+  /* En manga, la page suivante est a gauche: le bouton de gauche avance, et
+     la reglette se remplit depuis la droite. */
+  $('#svRange').dir = rtl ? 'rtl' : 'ltr';
+  $('#svPrev').setAttribute('aria-label', rtl ? 'Page suivante' : 'Page précédente');
+  $('#svNext').setAttribute('aria-label', rtl ? 'Page précédente' : 'Page suivante');
+  // lus a voix haute, « Page » et « flèche droite » ne disaient rien
+  $('#svMode').setAttribute('aria-label', 'Mode de lecture : ' + (scanMode() === 'page' ? 'page par page' : 'défilement continu'));
+  $('#svDir').setAttribute('aria-label', 'Sens de lecture : ' + (scanDir() === 'ltr' ? 'de gauche à droite' : 'de droite à gauche (manga)'));
   SV.classList.toggle('scroll-mode', scanMode() === 'scroll');
   $('#svPrev').hidden = $('#svNext').hidden = $('#svRange').hidden = scanMode() === 'scroll';
 }
 
 async function renderScan(){
   if (!svCtx) return;
+  const n = ++svRendu, ctx = svCtx;
   const stage = $('#svStage');
   if (svObs){ svObs.disconnect(); svObs = null; }
+  // autre chapitre ou autre mode: les pages de l'ancien rendu sont rendues
+  // (en defilement, seules celles sorties de la marge l'etaient)
+  const cle = chapSpec(ctx.a, ctx.g, ctx.c) + '#' + scanMode();
+  if (cle !== svRenduCle){ trimPages(new Set()); svRenduCle = cle; }
 
   if (scanMode() === 'scroll'){
     stage.innerHTML = svCtx.c.pages.map((p,i) =>
-      '<div class="sv-slot" data-i="' + i + '"><span class="sv-num">' + (i+1) + '</span></div>').join('');
+      '<div class="sv-slot" data-i="' + i + '"><span class="sv-num">' + (i+1) + '</span></div>').join('') +
+      // en bas, la suite: avant, il fallait connaitre la touche n
+      '<div class="sv-fin" id="svFin">' + finDeChapitreHTML('svFin') + '</div>';
+    brancherFinDeChapitre('svFin');
     /* Chargement au fil du defilement, et liberation de ce qui s'eloigne:
        une page sortie de la marge rend son image et son URL. Sa case garde
        la hauteur qu'elle avait, sinon tout ce qui suit remonterait d'un coup
        sous les yeux; elle la rend quand l'image revient. */
-    svObs = new IntersectionObserver(async (entries) => {
+    svObs = new IntersectionObserver(async (entries, obs) => {
       for (const en of entries){
         const slot = en.target, i = +slot.dataset.i;
-        if (!svCtx) return;
-        const page = svCtx.c.pages[i];
+        if (!svCtx || obs !== svObs) return;
+        const page = ctx.c.pages[i];
         if (!en.isIntersecting){
           slot.dataset.loin = '1';
           const vieille = slot.querySelector('img');
@@ -174,10 +266,13 @@ async function renderScan(){
         // voit aussi celles qu'il prepare, 900 px plus bas
         if (slot.querySelector('img')) continue;
         const url = await pageUrl(page);
-        if (!url || !slot.isConnected) continue;
+        if (!url) continue;
+        // lecteur ferme, ou rendu refait pendant le chargement: l'URL ne reste pas
+        if (!slot.isConnected || obs !== svObs){ rendreSiInutile(page.rel); continue; }
         if (slot.dataset.loin){ trimPage(page.rel); continue; }   // repartie pendant le chargement
+        if (slot.querySelector('img')) continue;
         const im = document.createElement('img');
-        im.src = url; im.alt = 'Page ' + (i+1);
+        im.src = url; im.alt = 'Page ' + (i+1); im.dataset.rel = page.rel;
         im.addEventListener('load', () => { im.classList.add('in'); slot.style.height = ''; }, { once:true });
         slot.appendChild(im);
       }
@@ -189,34 +284,45 @@ async function renderScan(){
       if (target) target.scrollIntoView({ block:'start' });
     });
   } else {
-    const url = await pageUrl(svCtx.c.pages[svPage]);
+    const page = svPage, rel = ctx.c.pages[page].rel;
+    const url = await pageUrl(ctx.c.pages[page]);
+    if (svPerime(n, ctx)){ if (url) rendreSiInutile(rel); return; }
     stage.innerHTML = '<div class="sv-page">' +
-      (url ? '<img src="' + esc(url) + '" alt="Page ' + (svPage+1) + '">' : '<div class="rload">Page illisible</div>') +
+      (url ? '<img src="' + esc(url) + '" alt="Page ' + (page+1) + '">' : '<div class="rload">Page illisible</div>') +
       '</div>';
     const im = stage.querySelector('img');
-    if (im) im.addEventListener('load', () => im.classList.add('in'), { once:true });
+    if (im){ im.dataset.rel = rel; im.addEventListener('load', () => im.classList.add('in'), { once:true }); }
     svZoom = 1; svOx = svOy = 0;          // chaque page repart ajustee
     applyZoom();
-    preloadAround();
+    preloadAround(page, n);
   }
   paintScanCount();
-  saveScanPos();
+  planifierPosition();
 }
-/** Garde en mémoire la page courante, deux avant, quatre après. */
-async function preloadAround(){
+/** Garde en mémoire la page visee, deux avant, quatre après. La page est
+    passee en parametre: relire svPage a chaque tour suivait un curseur qui
+    bougeait encore. */
+async function preloadAround(centre, n){
   if (!svCtx) return;
-  const pages = svCtx.c.pages;
+  const ctx = svCtx, pages = ctx.c.pages;
   const keep = new Set();
-  for (let i = svPage - 2; i <= svPage + 4; i++){
+  for (let i = centre - 2; i <= centre + 4; i++){
     if (i >= 0 && i < pages.length) keep.add(pages[i].rel);
   }
   trimPages(keep);
-  for (let i = svPage + 1; i <= svPage + 4; i++){
+  for (let i = centre + 1; i <= centre + 4; i++){
     if (i >= 0 && i < pages.length){
+      if (svPerime(n, ctx)) return;
       const u = await pageUrl(pages[i]);
+      if (svPerime(n, ctx)){ if (u) rendreSiInutile(pages[i].rel); return; }
       if (u){ const im = new Image(); im.src = u; }
     }
   }
+}
+/* La position une fois la page posee: tirer le curseur ecrivait a chaque pas. */
+function planifierPosition(){
+  clearTimeout(svSaveT);
+  svSaveT = setTimeout(saveScanPos, 300);
 }
 function paintScanCount(){
   if (!svCtx) return;
@@ -228,6 +334,8 @@ function saveScanPos(){
 }
 async function goPage(delta){
   if (!svCtx) return;
+  // depuis l'ecran de fin, revenir montre la derniere page (pas l'avant-derniere)
+  if (delta < 0 && !$('#svEnd').hidden){ $('#svEnd').hidden = true; svPoke(); return; }
   const next = svPage + delta;
   if (next < 0){ return prevChapter(); }
   if (next >= svCtx.c.pages.length){ return showScanEnd(); }
@@ -235,8 +343,8 @@ async function goPage(delta){
   $('#svEnd').hidden = true;
   if (scanMode() === 'scroll'){
     const el = $('#svStage').querySelector('[data-i="' + svPage + '"]');
-    if (el) el.scrollIntoView({ behavior:'smooth', block:'start' });
-    paintScanCount(); saveScanPos();
+    if (el) el.scrollIntoView({ behavior: douxOuNon(), block:'start' });
+    paintScanCount(); planifierPosition();
   } else {
     await renderScan();
   }
@@ -257,48 +365,93 @@ function nextChapter(){
   if (!c) return toast('Dernier chapitre de la collection');
   openScan(chapSpec(svCtx.a, svCtx.g, c), 0);
 }
-function showScanEnd(){
+/* La fin d'un chapitre: l'ecran par-dessus en mode page, le bloc sous la
+   derniere case en defilement. Meme contenu, identifiants prefixes. */
+function finDeChapitreHTML(pre){
   const next = siblingChapter(1);
-  $('#svEnd').hidden = false;
-  $('#svEnd').innerHTML = '<div class="sv-endbox">' +
+  return '<div class="sv-endbox">' +
     '<b>' + esc(svCtx.c.title) + ' terminé</b>' +
     (next ? '<p>' + esc(next.title) + ' t\'attend.</p>' +
-            '<button class="btn btn-light" id="svGoNext">Chapitre suivant</button>'
+            '<button class="btn btn-light" id="' + pre + 'Next">Chapitre suivant</button>'
           : '<p>C\'était le dernier chapitre de la collection.</p>') +
-    '<button class="btn btn-ghost" id="svBack">Retour aux chapitres</button></div>';
-  const g = $('#svGoNext'); if (g) g.addEventListener('click', nextChapter);
-  $('#svBack').addEventListener('click', closeScan);
-  // par setScanPos, comme ailleurs: une date, et le fichier de la serie prevenu
-  setScanPos(chapSpec(svCtx.a, svCtx.g, svCtx.c), svCtx.c.pages.length - 1, svCtx.a.key);
+    '<button class="btn btn-ghost" id="' + pre + 'Back">Retour aux chapitres</button></div>';
+}
+function brancherFinDeChapitre(pre){
+  const g = $('#' + pre + 'Next'); if (g) g.addEventListener('click', nextChapter);
+  const b = $('#' + pre + 'Back'); if (b) b.addEventListener('click', closeScan);
+}
+/* Le chapitre fini: sa derniere page, par setScanPos comme ailleurs (une
+   date, et le fichier de la serie prevenu). */
+function chapitreLu(){
+  if (!svCtx) return;
+  svPage = svCtx.c.pages.length - 1;
+  paintScanCount();
+  clearTimeout(svSaveT);
+  setScanPos(chapSpec(svCtx.a, svCtx.g, svCtx.c), svPage, svCtx.a.key);
+}
+function showScanEnd(){
+  $('#svEnd').hidden = false;
+  $('#svEnd').innerHTML = finDeChapitreHTML('svEnd');
+  brancherFinDeChapitre('svEnd');
+  chapitreLu();
+  // au clavier, Entree enchaine
+  const premier = $('#svEndNext') || $('#svEndBack');
+  if (premier) premier.focus({ preventScroll: true });
 }
 function closeScan(){
   clearTimeout(svSaveT);
   saveScanPos();
   flushProgress();
+  svRendu++; svRenduCle = '';           // un rendu encore en route ne posera rien
   if (svObs){ svObs.disconnect(); svObs = null; }
-  trimPages(new Set());
   svCtx = null;
   SV.hidden = true;
   $('#svStage').innerHTML = '';
+  trimPages(new Set());
   document.body.style.overflow = '';
   render();
+  rendreFocus();
 }
 function svPoke(){
   SV.classList.remove('hide-ui');
   clearTimeout(svHideT);
-  svHideT = setTimeout(() => SV.classList.add('hide-ui'), 2600);
+  svHideT = setTimeout(() => { if ($('#svAide').hidden) SV.classList.add('hide-ui'); },
+                       matchMedia('(pointer:coarse)').matches ? 4000 : 2600);
+}
+/* Au doigt, il n'y a pas de souris qui bouge pour faire revenir les boutons:
+   un tap au centre les montre ou les cache, et le zoom passe au double tap. */
+const SV_DOUBLE_TAP = 300;
+let svTapT = 0, svDernierTap = null;
+function svBasculerUi(){
+  if (SV.classList.contains('hide-ui')) svPoke();
+  else { clearTimeout(svHideT); SV.classList.add('hide-ui'); }
+}
+function svTapCentre(ev){
+  const maint = performance.now();
+  const d = svDernierTap;
+  if (d && maint - d.t < SV_DOUBLE_TAP && Math.hypot(ev.clientX - d.x, ev.clientY - d.y) < 40){
+    clearTimeout(svTapT); svDernierTap = null;
+    if (svZoom > 1) resetZoom(); else zoomAt(ev.clientX, ev.clientY, SV_ZOOM_CLIC);
+    return;
+  }
+  svDernierTap = { t: maint, x: ev.clientX, y: ev.clientY };
+  clearTimeout(svTapT);
+  svTapT = setTimeout(() => { svDernierTap = null; svBasculerUi(); }, SV_DOUBLE_TAP);
 }
 
 $('#svClose').addEventListener('click', closeScan);
-$('#svPrev').addEventListener('click', () => goPage(-1));
-$('#svNext').addEventListener('click', () => goPage(1));
-$('#svRange').addEventListener('input', async (ev) => {
+$('#svPrev').addEventListener('click', () => goPage(scanDir() === 'rtl' ? 1 : -1));
+$('#svNext').addEventListener('click', () => goPage(scanDir() === 'rtl' ? -1 : 1));
+let svCurseurRaf = 0;
+$('#svRange').addEventListener('input', (ev) => {
   svPage = +ev.target.value;
+  $('#svEnd').hidden = true;
+  paintScanCount();
   if (scanMode() === 'scroll'){
     const el = $('#svStage').querySelector('[data-i="' + svPage + '"]');
     if (el) el.scrollIntoView({ block:'start' });
-    paintScanCount();
-  } else await renderScan();
+    planifierPosition();
+  } else if (!svCurseurRaf) svCurseurRaf = requestAnimationFrame(() => { svCurseurRaf = 0; renderScan(); });
 });
 /** Page par page <-> défilement: le bouton, et le clic droit sur la page.
     Le zoom ne suit pas: une page a 200 % donnerait un défilement a 200 %. */
@@ -308,10 +461,21 @@ async function basculerModeScan(){
   paintScanMode(); await renderScan(); svPoke();
 }
 $('#svMode').addEventListener('click', basculerModeScan);
+function basculerAideScans(){
+  const m = $('#svAide');
+  m.hidden = !m.hidden;
+  svPoke();
+}
+$('#svAideBtn').addEventListener('click', (ev) => { ev.stopPropagation(); basculerAideScans(); });
+$('#svAide').addEventListener('pointerup', (ev) => ev.stopPropagation());
+$('#svAide').addEventListener('click', () => { $('#svAide').hidden = true; });
 $('#svDir').addEventListener('click', () => {
-  store.set('svDir', scanDir() === 'ltr' ? 'rtl' : 'ltr');
+  const neuf = scanDir() === 'ltr' ? 'rtl' : 'ltr';
+  if (svCtx && svCtx.a) store.set('svDir.' + svCtx.a.key, neuf);   // pour cette serie
+  store.set('svDir', neuf);                                         // et les series jamais reglees
   paintScanMode();
-  toast(scanDir() === 'ltr' ? 'Lecture de gauche à droite' : 'Lecture de droite à gauche (manga)');
+  toast((neuf === 'ltr' ? 'Lecture de gauche à droite' : 'Lecture de droite à gauche (manga)') +
+        (svCtx && svCtx.a ? ' pour ' + svCtx.a.title : ''));
   svPoke();
 });
 SV.addEventListener('mousemove', svPoke);
@@ -324,27 +488,66 @@ function pageSousLaVue(){
   }
   return -1;
 }
+/** Tout en bas (ou le bloc de fin sous les yeux): une derniere page courte
+    n'atteignait jamais le tiers haut, et le chapitre ne passait jamais « Lu ». */
+function auBout(){
+  const st = $('#svStage');
+  if (st.scrollTop + st.clientHeight >= st.scrollHeight - 2) return true;
+  const fin = $('#svFin');
+  return !!fin && fin.getBoundingClientRect().top < st.getBoundingClientRect().top + st.clientHeight / 3;
+}
 // la position une fois le defilement pose, pas a chaque pixel
 let svSaveT = 0, svVueRaf = 0;
 $('#svStage').addEventListener('scroll', () => {
   svPoke();
   if (scanMode() === 'scroll' && !svVueRaf) svVueRaf = requestAnimationFrame(() => {
     svVueRaf = 0;
+    if (!svCtx) return;
+    if (auBout()){ if (svPage !== svCtx.c.pages.length - 1 || !svFinNotee){ svFinNotee = true; chapitreLu(); } return; }
+    svFinNotee = false;
     const i = pageSousLaVue();
     if (i >= 0 && i !== svPage){ svPage = i; paintScanCount(); }
   });
-  clearTimeout(svSaveT);
-  svSaveT = setTimeout(saveScanPos, 300);
+  planifierPosition();
 }, { passive:true });
+let svFinNotee = false;
 /* Clic: les bords tournent la page, le centre zoome a 200 % sur l'endroit
    vise, ou rend la page entiere si elle est deja zoomee. Un glissement
    deplace la page zoomee sans jamais tourner. */
+/* Au doigt, en mode page (la zone ne defile plus d'elle-meme, voir le CSS):
+ *  - glisser de cote, page entiere: tourne la page, dans le sens de lecture;
+ *  - glisser une page zoomee: la deplace, comme a la souris;
+ *  - pincer a deux doigts: zoome autour du milieu des doigts.
+ * En defilement, le doigt fait defiler, comme avant. */
 let svDrag = null;
+const svDoigts = new Map();
+let svPince = null;
+function distanceDoigts(){
+  const [a, b] = [...svDoigts.values()];
+  return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
 $('#svStage').addEventListener('pointerdown', (ev) => {
+  if (ev.pointerType !== 'mouse' && scanMode() === 'page'){
+    svDoigts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (svDoigts.size === 2){
+      const m = distanceDoigts();
+      svPince = { d: m.d || 1, zoom: svZoom };
+      svDrag = null; SV.classList.remove('dragging');
+      return;
+    }
+  }
+  if (svPince) return;
   if (ev.button !== 0 || ev.target.closest('.sv-endbox')) return;
-  svDrag = { x: ev.clientX, y: ev.clientY, ox: svOx, oy: svOy, moved: false, id: ev.pointerId };
+  svDrag = { x: ev.clientX, y: ev.clientY, ox: svOx, oy: svOy, moved: false, id: ev.pointerId, type: ev.pointerType };
 });
 $('#svStage').addEventListener('pointermove', (ev) => {
+  if (svDoigts.has(ev.pointerId)) svDoigts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (svPince && svDoigts.size === 2){
+    const m = distanceDoigts();
+    zoomAt(m.x, m.y, svPince.zoom * m.d / svPince.d);
+    svPoke();
+    return;
+  }
   if (!svDrag || svDrag.id !== ev.pointerId) return;
   const dx = ev.clientX - svDrag.x, dy = ev.clientY - svDrag.y;
   if (!svDrag.moved){
@@ -360,19 +563,35 @@ $('#svStage').addEventListener('pointermove', (ev) => {
     applyZoom();
   }
 });
+const SV_GLISSE = 50;
 const svEndDrag = (ev) => {
+  if (ev) svDoigts.delete(ev.pointerId);
+  // la fin d'un pincement: rien ne part tant que tous les doigts ne sont pas leves
+  if (svPince){ if (!svDoigts.size) svPince = null; return; }
   if (!svDrag) return;
   try { $('#svStage').releasePointerCapture(svDrag.id); } catch(e){}
   SV.classList.remove('dragging');
-  const moved = svDrag.moved;
+  const d = svDrag;
   svDrag = null;
-  if (moved || scanMode() !== 'page' || (ev && ev.target && ev.target.closest('.sv-endbox'))) return;
+  if (d.moved && ev && d.type !== 'mouse' && svZoom <= 1 && scanMode() === 'page'){
+    const dx = ev.clientX - d.x, dy = ev.clientY - d.y;
+    if (Math.abs(dx) >= SV_GLISSE && Math.abs(dx) > Math.abs(dy) * 1.5){
+      // vers la gauche = page suivante en lecture occidentale, l'inverse en manga
+      const suivante = scanDir() === 'ltr' ? dx < 0 : dx > 0;
+      goPage(suivante ? 1 : -1);
+    }
+    return;
+  }
+  if (d.moved || (ev && ev.target && ev.target.closest('.sv-endbox'))) return;
+  // en defilement, un tap du doigt montre ou cache les boutons
+  if (scanMode() !== 'page'){ if (d.type === 'touch' && ev) svBasculerUi(); return; }
 
   const action = clickAction((ev ? ev.clientX : 0) / innerWidth, scanDir());
   if (action === 'next' || action === 'prev'){
     goPage(action === 'next' ? 1 : -1);           // marche aussi quand la page est zoomée
     return;
   }
+  if (d.type === 'touch' && ev) return svTapCentre(ev);
   if (svZoom > 1) resetZoom();
   else zoomAt(ev.clientX, ev.clientY, SV_ZOOM_CLIC);
   svPoke();
@@ -388,8 +607,13 @@ $('#svStage').addEventListener('contextmenu', (ev) => {
   ev.preventDefault();
   basculerModeScan().then(() => toast(scanMode() === 'scroll' ? 'Mode défilement' : 'Page par page'));
 });
-$('#svStage').addEventListener('pointercancel', () => { svDrag = null; SV.classList.remove('dragging'); });
-$('#svStage').addEventListener('dblclick', (ev) => { ev.preventDefault(); resetZoom(); });
+$('#svStage').addEventListener('pointercancel', (ev) => {
+  svDoigts.delete(ev.pointerId);
+  if (!svDoigts.size) svPince = null;
+  svDrag = null; SV.classList.remove('dragging');
+});
+// au doigt, le double tap est deja compte (svTapCentre): le dblclick du navigateur le defaisait
+$('#svStage').addEventListener('dblclick', (ev) => { ev.preventDefault(); if (svPointeur !== 'touch') resetZoom(); });
 
 /**
  * Molette, par ordre de priorité:
@@ -455,10 +679,21 @@ addEventListener('keydown', (ev) => {
   if (ev.key === ' ' && ev.target.closest('button')) return;      // au clavier, le bouton agit
 
   const k = ev.key;
-  if (k === 'Escape'){ closeScan(); return; }
+  // maintenues, seules les touches de page se repetent: p ou n sautaient dix chapitres
+  if (ev.repeat && !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' ','PageDown','PageUp'].includes(k)) return;
+  if (k === 'Escape'){ if (!$('#svAide').hidden){ $('#svAide').hidden = true; return; } closeScan(); return; }
+  if (k === '?'){ basculerAideScans(); return; }
   const fwd = scanDir() === 'ltr' ? 'ArrowRight' : 'ArrowLeft';
   const bwd = scanDir() === 'ltr' ? 'ArrowLeft' : 'ArrowRight';
-  if (k === fwd || k === ' ' || k === 'PageDown'){ ev.preventDefault(); goPage(1); }
+  /* En defilement, Espace et Page descendent d'un ecran: une page de webtoon
+     fait plusieurs ecrans de haut, et sauter a la suivante en perdait le bas. */
+  if (scanMode() === 'scroll' && (k === ' ' || k === 'PageDown' || k === 'PageUp')){
+    ev.preventDefault();
+    const st = $('#svStage');
+    const sens = k === 'PageUp' || (k === ' ' && ev.shiftKey) ? -1 : 1;
+    st.scrollBy({ top: sens * st.clientHeight * 0.9, behavior: douxOuNon() });
+  }
+  else if (k === fwd || k === ' ' || k === 'PageDown'){ ev.preventDefault(); goPage(1); }
   else if (k === bwd || k === 'PageUp'){ ev.preventDefault(); goPage(-1); }
   else if (k === 'n'){ nextChapter(); }
   else if (k === 'p'){ prevChapter(); }
@@ -468,11 +703,18 @@ addEventListener('keydown', (ev) => {
   svPoke();
 });
 
+/* Quitter la page (onglet ferme, appli quittee sur telephone): la page lue
+   est notee tout de suite, sans attendre la minuterie. */
+function noterScanEnPartant(){ if (svCtx){ clearTimeout(svSaveT); saveScanPos(); flushProgress(); } }
+document.addEventListener('visibilitychange', () => { if (document.hidden) noterScanEnPartant(); });
+addEventListener('pagehide', noterScanEnPartant);
+
 /** Couvertures de chapitres: première page, chargée à l'approche. */
 const coverObs = ('IntersectionObserver' in window) ? new IntersectionObserver(async (entries, obs) => {
   for (const en of entries){
     if (!en.isIntersecting) continue;
     obs.unobserve(en.target);
+    en.target.dataset.obs = '2';              // servie: lacherVue n'y touche plus
     const hit = findChapter(en.target.dataset.cover);
     if (!hit || !hit.c.pages.length) continue;
     const src = await srcOf(hit.c.pages[0]);
@@ -482,7 +724,10 @@ const coverObs = ('IntersectionObserver' in window) ? new IntersectionObserver(a
     const rendre = () => { if (src.revoke) src.revoke(); };
     en.target.addEventListener('load', () => { en.target.classList.add('in'); rendre(); }, { once:true });
     en.target.addEventListener('error', rendre, { once:true });
-    en.target.src = src.url;
+    // par le lien, une copie reduite (~30 Ko) au lieu de la page entiere
+    // (~550 Ko): le serveur ne la fait que pour la premiere page d'un chapitre
+    const mini = urlAffiche(src.url, 400);
+    en.target.src = mini === src.url ? mini : mini + '&couv=1';
   }
 }, { rootMargin:'400px' }) : null;
 function hydrateCovers(root){

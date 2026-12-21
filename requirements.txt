@@ -1,0 +1,5 @@
+# Ce que le partage (outils/partager.py) utilise en plus de Python 3 (teste avec 3.14).
+# Sans Pillow, les affiches ne sont pas reduites (elles partent en entier).
+# ffmpeg (a installer a part, dans le PATH) fait les vignettes des episodes
+# et mesure le son des edits.
+Pillow==12.1.1

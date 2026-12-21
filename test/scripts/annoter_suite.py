@@ -21,7 +21,7 @@ shutil.rmtree(SITE, ignore_errors=True)
 os.makedirs(os.path.join(SITE, "fixtures"))
 for nom in ("index.html", "annoter-edits.html", "manifest.webmanifest", "sw.js"):
     shutil.copy(os.path.join(RACINE, nom), SITE)
-shutil.copytree(os.path.join(RACINE, "js"), os.path.join(SITE, "js"))
+shutil.copytree(os.path.join(RACINE, "js"), os.path.join(SITE, "js")); shutil.copytree(os.path.join(RACINE, "css"), os.path.join(SITE, "css"))
 edits_dn = os.path.join(RACINE, "videos", "death-note-720p-vostfr", "edits")
 petits = sorted((os.path.getsize(os.path.join(edits_dn, n)), n) for n in os.listdir(edits_dn) if n.endswith(".mov"))[:4]
 for i, (_, n) in enumerate(petits, 1):
@@ -113,10 +113,26 @@ with sync_playwright() as p:
     pg.click('#annPellicule [data-ann-i="1"]'); pg.wait_for_timeout(300); pg.keyboard.press("s"); pg.wait_for_timeout(1200)
     verifie("touche S: corrige en Suite", pg.evaluate(LIRE_FICHE, "serie-test")["spoil_edits"].get("edits/" + ordre[1]) == "suite")
     verifie("on reste dans la revue de l'episode 2", pg.evaluate("() => ANN.voir") == "saison1/serie-test_2.mp4" and pg.evaluate("() => ANN.i") == 2)
-    # Espace sur un bouton qui vient d'etre clique: pause, pas un second clic
+    # Espace apres un clic a la souris: pause, pas un second clic (le clic ne
+    # laisse plus le focus sur le bouton). Des boutons de la pellicule: ils ne
+    # changent que l'edit montre, aucune annotation.
     av = pg.evaluate(LIRE_FICHE, "serie-test")["spoil_edits"]
-    pg.focus('#annSaisons [data-ann-ep="saison1/serie-test_3.mp4"]'); pg.keyboard.press(" "); pg.wait_for_timeout(900)
-    verifie("Espace ne reclique pas le bouton qui a le focus", pg.evaluate(LIRE_FICHE, "serie-test")["spoil_edits"] == av)
+    pell = pg.evaluate("() => [...document.querySelectorAll('#annPellicule [data-ann-i]')].map(b => +b.dataset.annI)")
+    pg.click('#annPellicule [data-ann-i="%d"]' % pell[-1]); pg.wait_for_timeout(500)
+    verifie("un clic souris ne laisse pas le focus sur le bouton",
+            not pg.evaluate("() => !!document.activeElement.closest('#annoter button')"),
+            pg.evaluate("() => document.activeElement && document.activeElement.outerHTML.slice(0, 60)"))
+    pause = pg.evaluate("() => { const v = document.querySelector('#annoter video'); return v ? v.paused : null; }")
+    pg.keyboard.press(" "); pg.wait_for_timeout(400)
+    verifie("Espace met en pause ou relance, sans reposer d'annotation",
+            pg.evaluate("() => { const v = document.querySelector('#annoter video'); return v ? v.paused : null; }") != pause
+            and pg.evaluate(LIRE_FICHE, "serie-test")["spoil_edits"] == av)
+    # au clavier, Espace active le bouton qui a le focus (07.16)
+    pg.select_option("#annVoir", ""); pg.wait_for_timeout(400)          # tous les edits: plusieurs boutons
+    autre = pg.evaluate("() => +[...document.querySelectorAll('#annPellicule [data-ann-i]')].find(b => +b.dataset.annI !== ANN.i).dataset.annI")
+    pg.focus('#annPellicule [data-ann-i="%d"]' % autre); pg.keyboard.press(" "); pg.wait_for_timeout(400)
+    verifie("au clavier, Espace active le bouton choisi", pg.evaluate("() => ANN.i") == autre and
+            pg.evaluate(LIRE_FICHE, "serie-test")["spoil_edits"] == av, pg.evaluate("() => ANN.i"))
     pg.screenshot(path=os.path.join(OUT, "2-corrige-en-suite.png"))
     pg.keyboard.press("Escape"); pg.wait_for_timeout(300)
     verifie("Echap ferme l'ecran", pg.locator("#annoter").is_hidden() and not pg.evaluate("() => location.hash").startswith("#/annoter"))

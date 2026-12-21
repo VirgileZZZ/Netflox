@@ -19,13 +19,18 @@ const $$ = (s, r) => [...(r||document).querySelectorAll(s)];
 const AUTO_DIRS = ['videos/', 'video/', './'];
 
 const S = {
-  animes: [], byKey: new Map(), files: 0,
+  animes: [], byKey: new Map(),
+  epParRel: new Map(),   // chemin -> episode, refaite a chaque scan (findEp)
+  loading: false,        // pendant la relecture des fiches: rien n'est ecrit
+  pendingFiles: null,    // fichiers a batir ('input', 'http')
+  freshSet: null,        // episodes arrives depuis moins d'une semaine
+  epRel: null,
   mode: null,            // 'fs' (File System Access) | 'input' | 'http'
   dirHandle: null,
   seriesDirs: new Map(),   // nom de dossier de serie -> handle, pour ecrire dedans
   canWrite: false,
   shared: false,           // vrai sur une bibliotheque partagee: lecture seule
-  host: { cats:{}, favs:{}, intro:{}, outro:{}, notes:{}, epNotes:{},
+  host: { cats:{}, intro:{}, outro:{}, notes:{}, epNotes:{},
            imdb:{}, epImdb:{}, descs:{}, titres:{}, spoils:{} },  // ce que l'hote a range, tel quel
   invites: {},             // « s:cle » / « e:chemin » -> { invite: note }, les votes des invites
   peutNoter: false,        // partage: le serveur accepte les notes (repond a /__moi)
@@ -68,6 +73,7 @@ const store = (() => {
        ca coince toujours, on le dit une fois — perdre une progression en
        silence est pire qu'un message. */
     set(k, v){
+      if (k === 'spoils') spoilTour = false;      // la table vient de changer: spoilMap la relira
       const s = JSON.stringify(v);
       try { if (ok) localStorage.setItem('ad2.'+k, s); else mem[k] = s; }
       catch(e){
@@ -83,15 +89,28 @@ const store = (() => {
     keys(){ try { return ok ? Object.keys(localStorage).filter(k=>k.startsWith('ad2.')).map(k=>k.slice(4)) : Object.keys(mem); } catch(e){ return []; } }
   };
 })();
-/* Les vignettes de l'ancien rangement: on les sort toutes, elles se
-   refont (et vont desormais dans IndexedDB, voir 10-vignettes.js). */
+/* Stockage plein: ce qui se refait tout seul part d'abord — les vignettes de
+   l'ancien rangement (desormais dans IndexedDB, voir 10-vignettes.js) et les
+   apercus de la barre du lecteur. */
 function trimThumbs(){
-  store.keys().filter(k => k.startsWith('th.')).forEach(k => store.del(k));
+  store.keys().filter(k => k.startsWith('th.') || k.startsWith('pk.')).forEach(k => store.del(k));
 }
 const progressKey = (ep) => 'pg.' + ep.rel;
 /* Une position abimee (un nombre, un objet sans duree) ne se propage plus
    dans « Reprendre » ni dans les gouts: rien, ou « vu » si elle le dit. */
+/* Le temps d'un rendu, chaque position n'est lue qu'une fois: l'accueil en
+   relisait des dizaines de milliers (localStorage + JSON.parse a chaque fois). */
+let progRendu = null;
 function getProgress(ep){
+  if (progRendu){
+    if (progRendu.has(ep.rel)) return progRendu.get(ep.rel);
+    const v = lireProgress(ep);
+    progRendu.set(ep.rel, v);
+    return v;
+  }
+  return lireProgress(ep);
+}
+function lireProgress(ep){
   const p = store.get(progressKey(ep), null);
   if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
   if (!isFinite(p.t) || !isFinite(p.d) || !(p.d > 0) || typeof p.t !== 'number')
@@ -104,10 +123,15 @@ function getProgress(ep){
    plus (avant, quelques secondes suffisaient a le remettre « en cours », et
    ses edits se recachaient). Seul « Marquer comme non vu » le retire. */
 const SEUIL_VU = 0.90;
-function setProgress(ep, t, d){
+/* `opts.vu`: la fin a vraiment ete jouee (le lecteur compte les secondes lues
+   au-dela de 90 %), ou l'episode a ete fini expres. Sans lui, etre au-dela
+   de 90 % ne suffit plus: un saut pour voir la duree du generique marquait
+   l'episode vu pour toujours. Une fois vu, il le reste (revisionnages). */
+function setProgress(ep, t, d, opts){
   if (!d || !isFinite(d)) return;
   const avant = getProgress(ep);
-  const done = t / d >= SEUIL_VU || !!(avant && avant.done);
+  const merite = opts ? !!opts.vu : true;
+  const done = (t / d >= SEUIL_VU && merite) || !!(avant && avant.done);
   store.set(progressKey(ep), { t: t < 12 ? 0 : t, d, done, at: Date.now() });
   touched(ep.anime);
 }
@@ -121,7 +145,10 @@ const readKey = (rel)  => 'rd.' + rel;
 function normPos(v){
   if (v == null) return null;
   if (typeof v === 'number') return { p: v, at: 0 };   // écrit par une version précédente
-  return (typeof v.p === 'number') ? { p: v.p, at: v.at || 0 } : null;
+  if (typeof v.p !== 'number') return null;
+  const o = { p: v.p, at: v.at || 0 };
+  if (v.page > 0) o.page = Math.floor(v.page);          // un PDF: la page notee
+  return o;
 }
 function getScanPos(spec){ return normPos(store.get(scanKey(spec), null)); }
 function setScanPos(spec, page, key){
@@ -129,8 +156,14 @@ function setScanPos(spec, page, key){
   touched(key || String(spec).split('|')[0]);
 }
 function getReadPos(rel){ return normPos(store.get(readKey(rel), null)); }
-function setReadPos(rel, pct, key){
-  store.set(readKey(rel), { p: pct, at: Date.now() });
+/* `page`: pour un PDF, la page ou l'on s'est arrete (le lecteur de Chrome ne
+   la dit pas a la page: on la note a la main). Sans elle, celle d'avant reste. */
+function setReadPos(rel, pct, key, page){
+  const avant = getReadPos(rel);
+  const v = { p: pct, at: Date.now() };
+  const pg = page != null ? page : avant && avant.page;
+  if (pg > 0) v.page = Math.floor(pg);
+  store.set(readKey(rel), v);
   touched(key || String(rel).split('/')[0]);
 }
 
@@ -157,12 +190,38 @@ function setFav(key, on){
   if (S.shared){
     store.set('fav.' + key, { on: !!on, at: Date.now() });
     favCache = null;
+    if (on && typeof inviterCompte === 'function') inviterCompte();
     return;
   }
   const all = favMap();
   if (on) all[key] = Date.now(); else delete all[key];
   store.set('favs', all);
+  // le compte de l'hote le porte aussi: « Ma liste » est la meme par le lien
+  store.set('fav.' + key, { on: !!on, at: Date.now() });
   saveSidecar(key);
+}
+/* Chez l'hote (app, navigateur), la liste vit dans les fiches; par le lien,
+   dans les cles fav. du compte. Apres chaque relecture, les deux se
+   rejoignent: ce que le compte a appris depuis la derniere fois (un favori
+   pose par le lien) rejoint les fiches, et ce que les fiches disent repart
+   dans le compte. */
+function reconcilierFavoris(){
+  if (S.shared || S.mode !== 'fs') return;
+  const depuis = store.get('favsReconcilie', 0), t = favMap(), aEcrire = [];
+  for (const k of store.keys()){
+    if (!k.startsWith('fav.')) continue;
+    const key = k.slice(4), v = store.get(k, null);
+    if (!v || !(+v.at > depuis) || !S.byKey.has(key)) continue;
+    if (v.on && !t[key]){ t[key] = +v.at; aEcrire.push(key); }
+    else if (!v.on && t[key]){ delete t[key]; aEcrire.push(key); }
+  }
+  if (aEcrire.length) store.set('favs', t);
+  for (const a of S.animes){
+    const on = !!t[a.key], v = store.get('fav.' + a.key, null);
+    if (v ? !!v.on !== on : on) store.set('fav.' + a.key, { on, at: Date.now() });
+  }
+  store.set('favsReconcilie', Date.now());
+  aEcrire.forEach(k => saveSidecar(k));
 }
 function favList(){
   const all = favMap();
@@ -244,8 +303,13 @@ function appliquerTitres(){
    d'annotation et le fil le demandent des centaines de fois d'affilee.
    Ce qui sort d'ici se lit seulement: pour ecrire, store.get une copie. */
 let spoilBrut = null, spoilLu = {};
+/* Le temps d'un tour de la page, la table n'est relue qu'une fois: l'ecran
+   Annoter la demandait des centaines de fois par clic, chaque fois une copie
+   de toute la chaine du stockage. Une ecriture (store.set) l'oublie. */
+var spoilTour = false;
 function spoilMap(){
   if (S.shared) return S.host.spoils;
+  if (spoilTour) return spoilLu;
   let brut = null;
   try { brut = localStorage.getItem('ad2.spoils'); } catch(e){}
   if (brut === null) return store.get('spoils', {}) || {};      // stockage bloque: la memoire
@@ -253,13 +317,9 @@ function spoilMap(){
     spoilBrut = brut;
     try { spoilLu = JSON.parse(brut) || {}; } catch(e){ spoilLu = {}; }
   }
+  spoilTour = true;
+  Promise.resolve().then(() => { spoilTour = false; });
   return spoilLu;
-}
-function setSpoilsSerie(key, depuisFichier){
-  const all = store.get('spoils', {}) || {};
-  for (const [court, v] of Object.entries(depuisFichier || {}))
-    if (typeof v === 'string' && v) all[key + '/' + court] = v;
-  store.set('spoils', all);
 }
 function imdbOf(key){ return normNote(imdbMap()[key]); }
 function epImdbOf(rel){ return normNote(epImdbMap()[rel]); }
@@ -437,7 +497,8 @@ const OUBLI = 'oubli.';
 function renommerSerie(ancien, nouveau){
   if (typeof ancien !== 'string' || typeof nouveau !== 'string') return 0;
   if (!ancien || !nouveau || ancien === nouveau) return 0;
-  const vise = (s) => s === ancien || s.startsWith(ancien + '/');
+  // « | » pour les positions de scans: sc.<serie>|<collection>|<chapitre>
+  const vise = (s) => s === ancien || s.startsWith(ancien + '/') || s.startsWith(ancien + '|');
   const mue  = (s) => nouveau + s.slice(ancien.length);
   let n = 0;
 
@@ -456,8 +517,8 @@ function renommerSerie(ancien, nouveau){
     n++;
   }
   // les tables, indexees par serie ou par chemin d'episode
-  for (const nom of ['cats','favs','notes','imdb','descs','titres',
-                     'epnotes','epimdb','edvus','edstats','spoils']){
+  for (const nom of ['cats','favs','notes','imdb','descs','titres','cadrages',
+                     'epnotes','epimdb','edvus','edstats','spoils','seen','edouvert']){
 
     const t = store.get(nom, null);
     if (!t || typeof t !== 'object') continue;
@@ -468,7 +529,18 @@ function renommerSerie(ancien, nouveau){
     }
     if (touche) store.set(nom, t);
   }
-  // la liste des episodes connus au dernier scan, sinon tout passe pour neuf
+  // une annotation vaut le chemin court d'un episode: l'episode renomme, elle le suit
+  // (avant, les edits ranges sur lui visaient un fichier disparu, et restaient caches)
+  const sp = store.get('spoils', null);
+  if (sp && typeof sp === 'object'){
+    let touche = false;
+    for (const [k, v] of Object.entries(sp)){
+      const neuf = valeurRenommee(k, v, vise, mue);
+      if (neuf !== v){ sp[k] = neuf; touche = true; n++; }
+    }
+    if (touche) store.set('spoils', sp);
+  }
+  // la liste des episodes connus au dernier scan (l'ancien format), sinon tout passe pour neuf
   const seen = store.get('seen', null);
   if (Array.isArray(seen) && seen.some(vise))
     store.set('seen', seen.map(r => (vise(r) ? mue(r) : r)));
@@ -476,7 +548,17 @@ function renommerSerie(ancien, nouveau){
   // les tables gardees en memoire ont ete lues avant le deplacement
   noteCache = epNoteCache = imdbCache = epImdbCache = descCache = titreCache = null;
   edVusCache = edStatsCache = null;
+  favCache = null;
   return n;
+}
+/** La valeur d'une annotation (chemin court d'episode) apres un renommage:
+    `k` est l'edit (chemin complet), `v` sa valeur. */
+function valeurRenommee(k, v, vise, mue){
+  if (typeof v !== 'string' || !v || v === 'aucun' || v === 'suite') return v;
+  const serie = String(k).split('/')[0], complet = serie + '/' + v;
+  if (!vise(complet)) return v;
+  const neuf = mue(complet);
+  return neuf.startsWith(serie + '/') ? neuf.slice(serie.length + 1) : v;
 }
 /* Un autre onglet de la meme bibliotheque vient d'ecrire: les tables gardees
    en memoire ici seraient perimees jusqu'au rechargement. On les oublie, la
@@ -494,13 +576,50 @@ addEventListener('storage', (ev) => {
    garde donc plus trace de l'ancien. Cette table se vide une fois passee. */
 const RENOMMES = {
   'invicible-720p-vostfr': 'invincible-720p-vostfr',
-  // un chemin d'episode marche aussi: progression, vignette, notes, « vu » suivent
+  // un chemin d'episode marche aussi: progression, vignette, notes, « vu » suivent,
+  // et les annotations des edits ranges sur lui
   'mushoku-tensei-1080p-vostfr-multisub/saison1/mushoku-tensei_23.5.mp4':
     'mushoku-tensei-1080p-vostfr-multisub/saison1/mushoku-tensei_24.mp4',
+  // un chemin d'edit aussi: son coeur, ses mesures, son « vu », son annotation.
+  // Les trois edits remis droits et convertis le 17/12/2026 (.mov -> .mp4)
+  'mushoku-tensei-1080p-vostfr-multisub/edits/export_1785332900917.mov':
+    'mushoku-tensei-1080p-vostfr-multisub/edits/export_1785332900917_rotated_gauche.mp4',
+  'mushoku-tensei-1080p-vostfr-multisub/edits/export_1785451827098.mov':
+    'mushoku-tensei-1080p-vostfr-multisub/edits/export_1785451827098_rotated_gauche.mp4',
+  'shingeki-no-kyojin-720p-vostfr/edits/v29025g50000d95gihvog65v4lqna4jg.mov':
+    'shingeki-no-kyojin-720p-vostfr/edits/v29025g50000d95gihvog65v4lqna4jg.mp4',
 };
 /* Monter RENOMMES_VERSION a chaque ajout: la table repasse une fois, et ce qui
    a deja ete deplace n'a plus de cle a l'ancien nom, donc rien ne bouge deux fois. */
-const RENOMMES_VERSION = 2;
+const RENOMMES_VERSION = 3;
+/** Un chemin complet (edit ou episode) passe par la table: le nouveau nom, ou lui-meme.
+    Les fiches lues sur le disque (ou recues du partage) gardent l'ancien nom tant
+    qu'on ne les a pas reecrites: on les traduit a la lecture. */
+function renommeDe(complet){
+  for (const [ancien, nouveau] of Object.entries(RENOMMES)){
+    if (complet === ancien) return nouveau;
+    if (complet.startsWith(ancien + '/')) return nouveau + complet.slice(ancien.length);
+  }
+  return complet;
+}
+/** Les annotations d'une fiche (chemins courts), traduites par RENOMMES. Une
+    entree deja ecrite au nouveau nom passe avant celle de l'ancien. */
+function spoilsRenommes(serie, t){
+  const pre = serie + '/', out = {}, traduits = [];
+  for (const [court, v] of Object.entries(t || {})){
+    if (typeof v !== 'string' || !v) continue;
+    const k = renommeDe(pre + court);
+    let val = v;
+    if (v !== 'aucun' && v !== 'suite'){
+      const ep = renommeDe(pre + v);
+      if (ep.startsWith(pre)) val = ep.slice(pre.length);
+    }
+    if (k === pre + court) out[court] = val;
+    else if (k.startsWith(pre)) traduits.push([k.slice(pre.length), val]);
+  }
+  for (const [court, v] of traduits) if (!(court in out)) out[court] = v;
+  return out;
+}
 function reparerRenommages(){
   if (store.get('renommes', 0) >= RENOMMES_VERSION) return;
   for (const [ancien, nouveau] of Object.entries(RENOMMES)) renommerSerie(ancien, nouveau);
@@ -531,7 +650,10 @@ function forgetResume(id){
 }
 function undoForget(){
   if (!lastForget) return false;
-  lastForget.entries.forEach(([k, v]) => store.set(k, v));
+  // redatees: si le compte a deja recu l'oubli, des positions plus vieilles
+  // que lui y seraient effacees a chaque sauvegarde
+  const at = Date.now();
+  lastForget.entries.forEach(([k, v]) => store.set(k, v && typeof v === 'object' ? Object.assign({}, v, { at }) : v));
   store.del(OUBLI + lastForget.key);
   touched(lastForget.key);
   saveSidecar(lastForget.key, true);
@@ -552,11 +674,70 @@ function rendreFocusApresClic(racine){
     if (!b || !racine.contains(b)) return;
     setTimeout(() => { if (document.activeElement === b) b.blur(); }, 0);
   }, true);
+  // un curseur lache a cote ne recoit pas de clic: il gardait le focus, et
+  // Espace, F ou N ne faisaient plus rien
+  racine.addEventListener('pointerup', (ev) => {
+    const r = ev.target.closest && ev.target.closest('input[type=range]');
+    if (r && ev.pointerType) setTimeout(() => { if (document.activeElement === r) r.blur(); }, 0);
+  }, true);
+  racine.addEventListener('lostpointercapture', (ev) => {
+    const r = ev.target.closest && ev.target.closest('input[type=range]');
+    if (r) setTimeout(() => { if (document.activeElement === r) r.blur(); }, 0);
+  }, true);
 }
+
+/* --------------------------------------------- focus des calques ---- */
+/* Un calque qui s'ouvre (lecteur, scans, document, fil) prend le focus: la
+   tuile cliquee derriere le gardait, et Espace la recliquait — l'episode se
+   rechargeait au lieu de se mettre en pause. A la fermeture, le focus revient
+   d'ou il venait (pour le clavier). Tab ne sort plus du calque ouvert. */
+let focusAvantCalque = null;
+function prendreFocus(calque){
+  const a = document.activeElement;
+  if (a && a !== document.body && !calque.contains(a)){ focusAvantCalque = a; try { a.blur(); } catch(e){} }
+  if (!calque.hasAttribute('tabindex')) calque.setAttribute('tabindex', '-1');
+  try { calque.focus({ preventScroll: true }); } catch(e){}
+}
+function rendreFocus(){
+  const a = focusAvantCalque;
+  focusAvantCalque = null;
+  if (a && a.isConnected && !(typeof unCalqueOuvert === 'function' && unCalqueOuvert())){
+    try { a.focus({ preventScroll: true }); } catch(e){}
+  }
+}
+/* Les panneaux du haut (compte, parametres) gardent Tab aussi: avant, il
+   filait sur les tuiles cachees dessous. */
+const PANNEAUX = ['#comptePanel', '#reglagesPanel'];
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Tab' || typeof CALQUES === 'undefined') return;
+  const calque = CALQUES.map(s => $(s)).find(el => el && !el.hidden) ||
+                 PANNEAUX.map(s => $(s)).find(el => el && !el.hidden);
+  if (!calque) return;
+  const visibles = [...calque.querySelectorAll('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')]
+    .filter(el => !el.disabled && el.offsetParent !== null);
+  if (!visibles.length){ ev.preventDefault(); return; }
+  const premier = visibles[0], dernier = visibles[visibles.length - 1];
+  const ici = document.activeElement;
+  if (!calque.contains(ici)){ ev.preventDefault(); premier.focus(); }
+  else if (ev.shiftKey && (ici === premier || ici === calque)){ ev.preventDefault(); dernier.focus(); }
+  else if (!ev.shiftKey && ici === dernier){ ev.preventDefault(); premier.focus(); }
+});
 
 /* ---------------------------------------------------------- toast --- */
 let toastT;
+/* Un seul emplacement: le dernier message gagnait, et une invitation pouvait
+   effacer « ta progression ne sera pas gardee ». Une erreur reste donc ses
+   6 secondes; un message neutre arrive pendant ce temps attend qu'elle parte. */
+let toastErreurJusque = 0, toastAttenteT = 0;
+function toastLibre(){ return Date.now() >= toastErreurJusque; }
+function toastQuandLibre(fn){
+  clearTimeout(toastAttenteT);
+  if (toastLibre()) return fn();
+  toastAttenteT = setTimeout(fn, toastErreurJusque - Date.now() + 80);
+}
 function toast(msg, kind){
+  if (kind !== 'bad' && !toastLibre()) return toastQuandLibre(() => toast(msg, kind));
+  toastErreurJusque = kind === 'bad' ? Date.now() + 6000 : 0;
   const el = $('#toast');
   el.textContent = msg;
   el.className = 'toast on' + (kind ? ' ' + kind : '');
@@ -574,6 +755,7 @@ function toastAction(msg, label, fn){
   b.className = 'tundo';
   b.textContent = label;
   b.addEventListener('click', () => { el.className = 'toast'; clearTimeout(toastT); fn(); });
+  toastErreurJusque = 0;
   el.appendChild(b);
   el.className = 'toast on';
   clearTimeout(toastT);

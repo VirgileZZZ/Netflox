@@ -24,6 +24,9 @@
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Entrees)
 
 $ErrorActionPreference = 'Stop'
+# la sortie JSON de ffprobe est en UTF-8: lue avec la page de codes de la
+# console, les titres de pistes accentues ou japonais arrivaient de travers
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 
 # ---------------------------------------------------------------- outils ----
 function Trouver-Outil([string]$nom) {
@@ -47,6 +50,12 @@ function Trouver-Outil([string]$nom) {
 
 $ffmpeg  = Trouver-Outil ffmpeg
 $ffprobe = Trouver-Outil ffprobe
+# Python, pour que notes et progression suivent un fichier renomme (facultatif)
+$python = $null
+foreach ($nom in 'py', 'python') {
+    $c = Get-Command $nom -ErrorAction SilentlyContinue
+    if ($c -and $c.Source -notmatch 'WindowsApps') { $python = $c.Source; break }
+}
 if (-not $ffmpeg -or -not $ffprobe) {
     Write-Host "ffmpeg/ffprobe introuvable. Installe-le :  winget install Gyan.FFmpeg" -ForegroundColor Red
     Read-Host "Entree pour fermer"; exit 1
@@ -428,11 +437,11 @@ else {
 Titre "Fichiers de sortie"
 Write-Host "  [1] A cote de la source, nom suffixe (ex : episode.720p.x264-crf21$extSortie)"
 Write-Host "  [2] Dans un sous-dossier 'converti'"
-Write-Host "  [3] Remplacer la source (suppression apres verification de la duree)"
+Write-Host "  [3] Remplacer la source (l'original va a la Corbeille, apres verification de la duree et des pistes)"
 $rep = Demander "  Choix [1 par defaut]" '1'
 switch ($rep) { '2' { $modeSortie = 2 } '3' { $modeSortie = 3 } default { $modeSortie = 1 } }
 if ($modeSortie -eq 3) {
-    $rep = Demander "  Confirmer la suppression des sources apres succes ? (o/N)" 'n'
+    $rep = Demander "  Confirmer : les sources iront a la Corbeille apres succes ? (o/N)" 'n'
     if ($rep -notmatch '^[oOyY]') { $modeSortie = 1 }
 }
 
@@ -496,209 +505,255 @@ $echecs = @(); $sautes = @()
 $chrono = [Diagnostics.Stopwatch]::StartNew()
 
 foreach ($i in $valides) {
-    $n++
-    Titre "[$n/$total] $($i.Nom)"
+    try {
+        $n++
+        Titre "[$n/$total] $($i.Nom)"
 
-    # ---- resolution voulue pour ce fichier
-    $h = $hCible
-    if ($h -eq -1) {
-        if ($i.Hauteur -gt 720) {
-            Write-Host "  test de resolution reelle en cours..." -NoNewline -ForegroundColor DarkGray
-            Test-Upscale $i
-            if ($i.Verdict) {
-                $col = switch ($i.Verdict) { 'VRAI' { 'Green' } 'DOUTEUX' { 'Yellow' } 'FAUX' { 'Red' } }
-                $txt = switch ($i.Verdict) {
-                    'VRAI'    { "VRAIE $($i.Hauteur)p, du detail reel est present -> resolution gardee" }
-                    'DOUTEUX' { "DOUTEUX, sans doute upscale -> passage en 720p" }
-                    'FAUX'    { "FAUX $($i.Hauteur)p, c'est du 720p etire -> passage en 720p" }
+        # ---- resolution voulue pour ce fichier
+        $h = $hCible
+        if ($h -eq -1) {
+            if ($i.Hauteur -gt 720) {
+                Write-Host "  test de resolution reelle en cours..." -NoNewline -ForegroundColor DarkGray
+                Test-Upscale $i
+                if ($i.Verdict) {
+                    $col = switch ($i.Verdict) { 'VRAI' { 'Green' } 'DOUTEUX' { 'Yellow' } 'FAUX' { 'Red' } }
+                    $txt = switch ($i.Verdict) {
+                        'VRAI'    { "VRAIE $($i.Hauteur)p, du detail reel est present -> resolution gardee" }
+                        'DOUTEUX' { "DOUTEUX, sans doute upscale -> passage en 720p" }
+                        'FAUX'    { "FAUX $($i.Hauteur)p, c'est du 720p etire -> passage en 720p" }
+                    }
+                    Write-Host ("`r  {0}  (PSNR-Y {1} dB)                              " -f $txt, $i.Psnr) -ForegroundColor $col
                 }
-                Write-Host ("`r  {0}  (PSNR-Y {1} dB)                              " -f $txt, $i.Psnr) -ForegroundColor $col
+                else { Write-Host "`r  test impossible, resolution source gardee              " -ForegroundColor DarkGray }
             }
-            else { Write-Host "`r  test impossible, resolution source gardee              " -ForegroundColor DarkGray }
+            if ($i.Verdict -eq 'DOUTEUX' -or $i.Verdict -eq 'FAUX') { $h = 720 } else { $h = 0 }
         }
-        if ($i.Verdict -eq 'DOUTEUX' -or $i.Verdict -eq 'FAUX') { $h = 720 } else { $h = 0 }
-    }
-    $redim = ($h -gt 0 -and $i.Hauteur -gt $h)
+        $redim = ($h -gt 0 -and $i.Hauteur -gt $h)
 
-    # ---- deja conforme ?
-    $bonCodec = $remux -or ($i.Codec -eq $codecCible)
-    if ($sauterConformes -and -not $redim -and $bonCodec -and
-        [IO.Path]::GetExtension($i.Path).ToLower() -eq $extSortie -and -not $i.Entrelace) {
-        Write-Host "  DEJA CONFORME ($($i.Codec), $($i.Largeur)x$($i.Hauteur), $conteneur) -> saute" -ForegroundColor DarkGray
-        $sautes += $i.Nom
-        continue
-    }
-
-    # ---- nom de sortie
-    $dossier = [IO.Path]::GetDirectoryName($i.Path)
-    $racine  = [IO.Path]::GetFileNameWithoutExtension($i.Path)
-    if ($modeSortie -eq 2) {
-        $dossier = Join-Path $dossier 'converti'
-        if (-not (Test-Path -LiteralPath $dossier)) { New-Item -ItemType Directory -Path $dossier | Out-Null }
-        $nomSortie = "$racine$extSortie"
-    }
-    elseif ($modeSortie -eq 3) {
-        $nomSortie = "$racine.tmp-encode$extSortie"
-    }
-    else {
-        $hFinale = if ($redim) { $h } else { $i.Hauteur }
-        if ($remux) { $nomSortie = "$racine.remux$extSortie" }
-        else        { $nomSortie = "$racine.${hFinale}p.$etiqEnc-crf$crf$extSortie" }
-    }
-    $sortie = Join-Path $dossier $nomSortie
-    $k = 1
-    while (Test-Path -LiteralPath $sortie) {
-        $sortie = Join-Path $dossier ("{0} ({1}){2}" -f [IO.Path]::GetFileNameWithoutExtension($nomSortie), $k, $extSortie)
-        $k++
-    }
-
-    # ---- construction de la ligne ffmpeg
-    $a = @('-hide_banner','-nostdin','-y','-loglevel','warning','-stats',
-           '-analyzeduration','200M','-probesize','200M','-fflags','+genpts')
-    if ($i.Forcer) { $a += @('-f', $i.Forcer) }   # demultiplexeur impose si mal detecte
-    $a += @('-i', $i.Path)
-
-    # sous-titres externes portant le meme nom de base
-    $sidecars = @()
-    foreach ($ext in '.srt','.ass','.ssa','.vtt') {
-        $p = [IO.Path]::ChangeExtension($i.Path, $ext)
-        if (Test-Path -LiteralPath $p) { $sidecars += $p; $a += @('-i', $p) }
-    }
-
-    $a += @('-map', "0:v:$($i.VIdx)")
-    if ($i.Audios.Count -gt 0) { $a += @('-map','0:a') }
-
-    # Le MP4 ne porte que du texte, et il l'aplatit en mov_text. Le MKV prend
-    # tout tel quel : c'est la vraie raison de le choisir.
-    $nbSous = 0
-    $codecsSous = @()
-    for ($j = 0; $j -lt $i.SousTitres.Count; $j++) {
-        $cs = $i.SousTitres[$j].codec_name
-        if ($SousImage -contains $cs) {
-            if ($conteneur -eq 'mkv') {
-                $a += @('-map', "0:s:$j"); $nbSous++; $codecsSous += $cs
-            }
-            else {
-                Write-Host "  sous-titre image '$cs' ignore (incompatible MP4)" -ForegroundColor DarkYellow
-            }
+        # ---- deja conforme ?
+        $bonCodec = $remux -or ($i.Codec -eq $codecCible)
+        if ($sauterConformes -and -not $redim -and $bonCodec -and
+            [IO.Path]::GetExtension($i.Path).ToLower() -eq $extSortie -and -not $i.Entrelace) {
+            Write-Host "  DEJA CONFORME ($($i.Codec), $($i.Largeur)x$($i.Hauteur), $conteneur) -> saute" -ForegroundColor DarkGray
+            $sautes += $i.Nom
+            continue
         }
-        elseif ($SousTexte -contains $cs) {
-            $a += @('-map', "0:s:$j"); $nbSous++; $codecsSous += $cs
-            if (($cs -eq 'ass' -or $cs -eq 'ssa') -and $conteneur -eq 'mp4') {
-                Write-Host "  sous-titre ASS converti en texte simple (mise en forme perdue)" -ForegroundColor DarkYellow
-            }
+
+        # ---- nom de sortie
+        $dossier = [IO.Path]::GetDirectoryName($i.Path)
+        $racine  = [IO.Path]::GetFileNameWithoutExtension($i.Path)
+        if ($modeSortie -eq 2) {
+            $dossier = Join-Path $dossier 'converti'
+            if (-not (Test-Path -LiteralPath $dossier)) { New-Item -ItemType Directory -Path $dossier | Out-Null }
+            $nomSortie = "$racine$extSortie"
+        }
+        elseif ($modeSortie -eq 3) {
+            $nomSortie = "$racine.tmp-encode$extSortie"
         }
         else {
-            Write-Host "  sous-titre '$cs' ignore (non gere en $conteneur)" -ForegroundColor DarkYellow
+            $hFinale = if ($redim) { $h } else { $i.Hauteur }
+            if ($remux) { $nomSortie = "$racine.remux$extSortie" }
+            else        { $nomSortie = "$racine.${hFinale}p.$etiqEnc-crf$crf$extSortie" }
         }
-    }
-    for ($m = 1; $m -le $sidecars.Count; $m++) {
-        $a += @('-map', "${m}:0"); $nbSous++; $codecsSous += 'subrip'
-    }
+        $sortie = Join-Path $dossier $nomSortie
+        $k = 1
+        while (Test-Path -LiteralPath $sortie) {
+            $sortie = Join-Path $dossier ("{0} ({1}){2}" -f [IO.Path]::GetFileNameWithoutExtension($nomSortie), $k, $extSortie)
+            $k++
+        }
+        # l'encodage se fait sous un nom de travail (.tmp-encode) que le partage
+        # n'affiche jamais : avant, un invite voyait l'episode a moitie ecrit
+        $finale = $null
+        if ($modeSortie -ne 3) {
+            $finale = $sortie
+            $sortie = Join-Path $dossier ("{0}.tmp-encode{1}" -f [IO.Path]::GetFileNameWithoutExtension($finale), $extSortie)
+            if (Test-Path -LiteralPath $sortie) { Remove-Item -LiteralPath $sortie -Force }
+        }
 
-    $a += @('-dn','-map_metadata','0','-map_chapters','0')
+        # ---- construction de la ligne ffmpeg
+        $a = @('-hide_banner','-nostdin','-y','-loglevel','warning','-stats',
+               '-analyzeduration','200M','-probesize','200M','-fflags','+genpts')
+        if ($i.Forcer) { $a += @('-f', $i.Forcer) }   # demultiplexeur impose si mal detecte
+        $a += @('-i', $i.Path)
 
-    # ---- video
-    $bits10 = ($i.Bits -gt 8 -and ($encodeur -eq 'libx265' -or $encodeur -eq 'hevc_nvenc'))
-    $a += Args-Encodeur $encodeur $crf $preset $bits10 $conteneur
+        # sous-titres externes portant le meme nom de base
+        $sidecars = @()
+        foreach ($ext in '.srt','.ass','.ssa','.vtt') {
+            $p = [IO.Path]::ChangeExtension($i.Path, $ext)
+            if (Test-Path -LiteralPath $p) { $sidecars += $p; $a += @('-i', $p) }
+        }
 
-    $vf = @()
-    if ($desentrelacer -and $i.Entrelace) { $vf += 'bwdif=mode=0' }
-    if ($redim) { $vf += "scale=w=-2:h='min($h,ih)':flags=lanczos" }
-    elseif (($i.Largeur % 2) -ne 0 -or ($i.Hauteur % 2) -ne 0) {
-        # x264/x265 refusent les dimensions impaires : arrondi au pair inferieur
-        $vf += 'scale=w=trunc(iw/2)*2:h=trunc(ih/2)*2'
-    }
-    if ($vf.Count -gt 0) { $a += @('-vf', ($vf -join ',')) }
+        $a += @('-map', "0:v:$($i.VIdx)")
+        if ($i.Audios.Count -gt 0) { $a += @('-map','0:a') }
 
-    # tags colorimetriques conserves (sinon le BT.709 / HDR est perdu)
-    if ($i.ColPrim -and $i.ColPrim -ne 'unknown') { $a += @('-color_primaries', $i.ColPrim) }
-    if ($i.ColTrc  -and $i.ColTrc  -ne 'unknown') { $a += @('-color_trc',       $i.ColTrc)  }
-    if ($i.ColSpc  -and $i.ColSpc  -ne 'unknown') { $a += @('-colorspace',      $i.ColSpc)  }
-    if ($i.Hdr -and -not $bits10) {
-        Write-Host "  ATTENTION source HDR encodee en 8 bits : les couleurs peuvent delaver." -ForegroundColor Yellow
-        Write-Host "            pour garder le HDR, relance en choisissant H.265 (libx265)." -ForegroundColor DarkYellow
-    }
-
-    # ---- audio, piste par piste
-    $descAudio = @()
-    if ($i.Audios.Count -eq 0) { $a += @('-an'); $descAudio += 'aucune' }
-    else {
-        for ($j = 0; $j -lt $i.Audios.Count; $j++) {
-            $ca = $i.Audios[$j].codec_name
-            $ch = [int]$i.Audios[$j].channels
-            if ($AudioPortable -contains $ca) {
-                $a += @("-c:a:$j", 'copy')
-                $descAudio += "$ca copie"
+        # Le MP4 ne porte que du texte, et il l'aplatit en mov_text. Le MKV prend
+        # tout tel quel : c'est la vraie raison de le choisir.
+        $nbSous = 0
+        $codecsSous = @()
+        for ($j = 0; $j -lt $i.SousTitres.Count; $j++) {
+            $cs = $i.SousTitres[$j].codec_name
+            if ($SousImage -contains $cs) {
+                if ($conteneur -eq 'mkv') {
+                    $a += @('-map', "0:s:$j"); $nbSous++; $codecsSous += $cs
+                }
+                else {
+                    Write-Host "  sous-titre image '$cs' ignore (incompatible MP4)" -ForegroundColor DarkYellow
+                }
+            }
+            elseif ($SousTexte -contains $cs) {
+                $a += @('-map', "0:s:$j"); $nbSous++; $codecsSous += $cs
+                if (($cs -eq 'ass' -or $cs -eq 'ssa') -and $conteneur -eq 'mp4') {
+                    Write-Host "  sous-titre ASS converti en texte simple (mise en forme perdue)" -ForegroundColor DarkYellow
+                }
             }
             else {
-                $br = if ($ch -gt 2) { '384k' } else { '192k' }
-                $a += @("-c:a:$j", 'aac', "-b:a:$j", $br)
-                $descAudio += "$ca -> aac $br"
+                Write-Host "  sous-titre '$cs' ignore (non gere en $conteneur)" -ForegroundColor DarkYellow
             }
         }
-    }
+        for ($m = 1; $m -le $sidecars.Count; $m++) {
+            $a += @('-map', "${m}:0"); $nbSous++; $codecsSous += 'subrip'
+        }
 
-    if ($nbSous -gt 0) {
-        if ($conteneur -eq 'mkv') {
-            # tout se recopie dans un MKV, sauf le mov_text qui n'y a pas sa place
-            for ($j = 0; $j -lt $nbSous; $j++) {
-                if ($codecsSous[$j] -eq 'mov_text') { $a += @("-c:s:$j", 'srt') }
-                else                                { $a += @("-c:s:$j", 'copy') }
+        $a += @('-dn','-map_metadata','0','-map_chapters','0')
+
+        # ---- video
+        $bits10 = ($i.Bits -gt 8 -and ($encodeur -eq 'libx265' -or $encodeur -eq 'hevc_nvenc'))
+        $a += Args-Encodeur $encodeur $crf $preset $bits10 $conteneur
+
+        $vf = @()
+        if ($desentrelacer -and $i.Entrelace) { $vf += 'bwdif=mode=0' }
+        if ($redim) { $vf += "scale=w=-2:h='min($h,ih)':flags=lanczos" }
+        elseif (($i.Largeur % 2) -ne 0 -or ($i.Hauteur % 2) -ne 0) {
+            # x264/x265 refusent les dimensions impaires : arrondi au pair inferieur
+            $vf += 'scale=w=trunc(iw/2)*2:h=trunc(ih/2)*2'
+        }
+        if ($vf.Count -gt 0) { $a += @('-vf', ($vf -join ',')) }
+
+        # tags colorimetriques conserves (sinon le BT.709 / HDR est perdu)
+        if ($i.ColPrim -and $i.ColPrim -ne 'unknown') { $a += @('-color_primaries', $i.ColPrim) }
+        if ($i.ColTrc  -and $i.ColTrc  -ne 'unknown') { $a += @('-color_trc',       $i.ColTrc)  }
+        if ($i.ColSpc  -and $i.ColSpc  -ne 'unknown') { $a += @('-colorspace',      $i.ColSpc)  }
+        if ($i.Hdr -and -not $bits10) {
+            Write-Host "  ATTENTION source HDR encodee en 8 bits : les couleurs peuvent delaver." -ForegroundColor Yellow
+            Write-Host "            pour garder le HDR, relance en choisissant H.265 (libx265)." -ForegroundColor DarkYellow
+        }
+
+        # ---- audio, piste par piste
+        $descAudio = @()
+        if ($i.Audios.Count -eq 0) { $a += @('-an'); $descAudio += 'aucune' }
+        else {
+            for ($j = 0; $j -lt $i.Audios.Count; $j++) {
+                $ca = $i.Audios[$j].codec_name
+                $ch = [int]$i.Audios[$j].channels
+                if ($AudioPortable -contains $ca) {
+                    $a += @("-c:a:$j", 'copy')
+                    $descAudio += "$ca copie"
+                }
+                else {
+                    $br = if ($ch -gt 2) { '384k' } else { '192k' }
+                    $a += @("-c:a:$j", 'aac', "-b:a:$j", $br)
+                    $descAudio += "$ca -> aac $br"
+                }
             }
         }
-        else { $a += @('-c:s','mov_text') }
-    }
-    if ($conteneur -eq 'mp4') { $a += @('-movflags','+faststart') }
-    $a += @('-max_muxing_queue_size','4096',
-            '-avoid_negative_ts','make_zero', $sortie)
 
-    $cible = if ($redim) { "hauteur ramenee a ${h}p" } else { "$($i.Largeur)x$($i.Hauteur)" }
-    Write-Host "  source : $($i.Codec) $($i.Largeur)x$($i.Hauteur) $($i.Bits) bits, $(Mo $i.Taille)" -ForegroundColor DarkGray
-    Write-Host "  -> $([IO.Path]::GetFileName($sortie))" -ForegroundColor Gray
-    if ($remux) { $recapV = "video copiee telle quelle" } else { $recapV = "$etiqEnc CRF $crf" }
-    Write-Host "     $recapV, $cible, audio : $($descAudio -join ' + '), $nbSous sous-titre(s), $conteneur" -ForegroundColor Gray
-    Write-Host ""
+        if ($nbSous -gt 0) {
+            if ($conteneur -eq 'mkv') {
+                # tout se recopie dans un MKV, sauf le mov_text qui n'y a pas sa place
+                for ($j = 0; $j -lt $nbSous; $j++) {
+                    if ($codecsSous[$j] -eq 'mov_text') { $a += @("-c:s:$j", 'srt') }
+                    else                                { $a += @("-c:s:$j", 'copy') }
+                }
+            }
+            else { $a += @('-c:s','mov_text') }
+        }
+        if ($conteneur -eq 'mp4') { $a += @('-movflags','+faststart') }
+        $a += @('-max_muxing_queue_size','4096',
+                '-avoid_negative_ts','make_zero', $sortie)
 
-    & $ffmpeg @a
+        $cible = if ($redim) { "hauteur ramenee a ${h}p" } else { "$($i.Largeur)x$($i.Hauteur)" }
+        Write-Host "  source : $($i.Codec) $($i.Largeur)x$($i.Hauteur) $($i.Bits) bits, $(Mo $i.Taille)" -ForegroundColor DarkGray
+        Write-Host "  -> $([IO.Path]::GetFileName($sortie))" -ForegroundColor Gray
+        if ($remux) { $recapV = "video copiee telle quelle" } else { $recapV = "$etiqEnc CRF $crf" }
+        Write-Host "     $recapV, $cible, audio : $($descAudio -join ' + '), $nbSous sous-titre(s), $conteneur" -ForegroundColor Gray
+        Write-Host ""
 
-    $existe = Test-Path -LiteralPath $sortie
-    $vide   = $existe -and (Get-Item -LiteralPath $sortie).Length -eq 0
-    if ($LASTEXITCODE -ne 0 -or -not $existe -or $vide) {
-        Write-Host "  ECHEC (code $LASTEXITCODE)  -  la source est conservee" -ForegroundColor Red
-        if ($vide) { Remove-Item -LiteralPath $sortie -Force -ErrorAction SilentlyContinue }
-        $echecs += $i.Nom
-        continue
-    }
+        & $ffmpeg @a
 
-    # controle : la duree de sortie doit coller a celle de la source
-    $dOut = [double](& $ffprobe -v quiet -show_entries format=duration -of csv=p=0 -i $sortie)
-    $tol  = [math]::Max(2, $i.Duree * 0.02)
-    $ok   = [math]::Abs($dOut - $i.Duree) -lt $tol
-    $tOut = (Get-Item -LiteralPath $sortie).Length
-    $avant += $i.Taille; $apres += $tOut
+        $existe = Test-Path -LiteralPath $sortie
+        $vide   = $existe -and (Get-Item -LiteralPath $sortie).Length -eq 0
+        if ($LASTEXITCODE -ne 0 -or -not $existe -or $vide) {
+            Write-Host "  ECHEC (code $LASTEXITCODE)  -  la source est conservee" -ForegroundColor Red
+            if ($existe) { Remove-Item -LiteralPath $sortie -Force -ErrorAction SilentlyContinue }
+            $echecs += $i.Nom
+            continue
+        }
 
-    $note = if ($ok) { '' } else { "   ATTENTION duree source $(Duree $i.Duree)" }
-    Write-Host ""
-    Write-Host ("  OK   {0}  ->  {1}   ({2:+0.0;-0.0} %)   duree {3}{4}" -f
-        (Mo $i.Taille), (Mo $tOut), (($tOut - $i.Taille) / $i.Taille * 100), (Duree $dOut), $note) `
-        -ForegroundColor $(if ($ok) { 'Green' } else { 'Yellow' })
+        # controle : la duree de sortie doit coller a celle de la source, a 2 s
+        # pres (avant : 2 %, soit 29 s sur un episode de 24 min - de quoi perdre
+        # une fin d'episode et supprimer la source quand meme), et toutes les
+        # pistes audio et de sous-titres doivent y etre
+        $brut = (& $ffprobe -v quiet -show_entries format=duration -of csv=p=0 -i $sortie | Select-Object -First 1)
+        $dOut = 0.0
+        $lu = [double]::TryParse([string]$brut, [Globalization.NumberStyles]::Float,
+                                 [Globalization.CultureInfo]::InvariantCulture, [ref]$dOut)
+        $nbA = @(& $ffprobe -v quiet -select_streams a -show_entries stream=index -of csv=p=0 -i $sortie | Where-Object { $_ }).Count
+        $nbS = @(& $ffprobe -v quiet -select_streams s -show_entries stream=index -of csv=p=0 -i $sortie | Where-Object { $_ }).Count
+        $pistesOk = ($nbA -eq $i.Audios.Count) -and ($nbS -eq $nbSous)
+        $ok   = $lu -and ([math]::Abs($dOut - $i.Duree) -le 2.0) -and $pistesOk
+        if (-not $pistesOk) {
+            Write-Host ("  pistes : {0} audio et {1} sous-titre(s) en sortie, {2} et {3} attendus" -f $nbA, $nbS, $i.Audios.Count, $nbSous) -ForegroundColor Yellow
+        }
+        $tOut = (Get-Item -LiteralPath $sortie).Length
+        $avant += $i.Taille; $apres += $tOut
 
-    # ---- remplacement de la source
-    if ($modeSortie -eq 3) {
-        if ($ok) {
-            Remove-Item -LiteralPath $i.Path -Force
-            $final = Join-Path ([IO.Path]::GetDirectoryName($i.Path)) "$racine.mp4"
+        $note = if ($ok) { '' } elseif (-not $lu) { "   ATTENTION duree illisible" } else { "   ATTENTION duree source $(Duree $i.Duree)" }
+        Write-Host ""
+        Write-Host ("  OK   {0}  ->  {1}   ({2:+0.0;-0.0} %)   duree {3}{4}" -f
+            (Mo $i.Taille), (Mo $tOut), (($tOut - $i.Taille) / $i.Taille * 100), (Duree $dOut), $note) `
+            -ForegroundColor $(if ($ok) { 'Green' } else { 'Yellow' })
+
+        # ---- remplacement de la source
+        if ($modeSortie -ne 3) {
+            Move-Item -LiteralPath $sortie -Destination $finale
+            if (-not $ok) { Write-Host "  sortie gardee, mais a verifier : $([IO.Path]::GetFileName($finale))" -ForegroundColor Yellow }
+        }
+        elseif ($ok) {
+            # d'abord l'original de cote (.ancien), puis la sortie a sa place, et
+            # seulement alors l'original a la Corbeille : jamais supprime pour de bon
+            $dossierSrc = [IO.Path]::GetDirectoryName($i.Path)
+            $ancien = "$($i.Path).ancien"
+            Move-Item -LiteralPath $i.Path -Destination $ancien
+            $final = Join-Path $dossierSrc "$racine$extSortie"
             $z = 1
             while (Test-Path -LiteralPath $final) {
-                $final = Join-Path ([IO.Path]::GetDirectoryName($i.Path)) "$racine ($z).mp4"; $z++
+                $final = Join-Path $dossierSrc "$racine ($z)$extSortie"; $z++
             }
-            Move-Item -LiteralPath $sortie -Destination $final -Force
-            Write-Host "  source remplacee par $([IO.Path]::GetFileName($final))" -ForegroundColor DarkGray
+            Move-Item -LiteralPath $sortie -Destination $final
+            try {
+                # les essais automatiques gardent l'original sous .ancien: la Corbeille reste a toi
+                if ($env:NETFLOX_SANS_CORBEILLE) { throw 'essai' }
+                Add-Type -AssemblyName Microsoft.VisualBasic
+                [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($ancien, 'OnlyErrorDialogs', 'SendToRecycleBin')
+                $ou = "a la Corbeille"
+            }
+            catch { $ou = "garde sous $([IO.Path]::GetFileName($ancien))" }
+            Write-Host "  source remplacee par $([IO.Path]::GetFileName($final)) (original $ou)" -ForegroundColor DarkGray
+            # le nom change (extension, numero) : notes, generiques, annotations
+            # et progression suivent (outils/renommer_cles.py)
+            if ($final -ne $i.Path -and $python) {
+                & $python -X utf8 (Join-Path $PSScriptRoot 'outils\renommer_cles.py') $i.Path $final | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
+            }
         }
         else {
-            Write-Host "  duree incoherente : source conservee, sortie laissee en .tmp-encode.mp4" -ForegroundColor Yellow
+            Write-Host "  controle rate : source conservee, sortie laissee en $([IO.Path]::GetFileName($sortie))" -ForegroundColor Yellow
         }
+    }
+    catch {
+        # un ffprobe qui repond « N/A », un fichier verrouille... : ce fichier est
+        # marque en echec, les suivants passent
+        Write-Host "  ECHEC : $($_.Exception.Message)  -  la source est conservee" -ForegroundColor Red
+        $echecs += $i.Nom
     }
 }
 
@@ -718,3 +773,5 @@ if ($rejets.Count -gt 0) {
 if ($echecs.Count -gt 0) { Write-Host "  Echecs d'encodage : $($echecs -join ', ')" -ForegroundColor Red }
 Write-Host ""
 Read-Host "Entree pour fermer"
+# le nombre d'echecs en code de sortie : un lot lance par un autre outil le sait
+exit $echecs.Count

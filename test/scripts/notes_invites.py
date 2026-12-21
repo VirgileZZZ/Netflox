@@ -14,7 +14,7 @@ def verifie(nom, cond, detail=""):
 # une bibliotheque jetable: la page, son code, une serie de 3 episodes
 T = tempfile.mkdtemp(prefix="netflox-notes-")
 shutil.copy(os.path.join(partager.RACINE, "index.html"), T)
-shutil.copytree(os.path.join(partager.RACINE, "js"), os.path.join(T, "js"))
+shutil.copytree(os.path.join(partager.RACINE, "js"), os.path.join(T, "js")); shutil.copytree(os.path.join(partager.RACINE, "css"), os.path.join(T, "css"))
 S1 = os.path.join(T, "videos", "serie-test", "saison1"); os.makedirs(S1)
 for n in (1, 2, 3):
     open(os.path.join(S1, "serie-test_%d.mp4" % n), "wb").write(b"x")

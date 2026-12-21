@@ -163,6 +163,25 @@ function rowHTML(row){
     '</div></div>';
 }
 
+/* Les episodes arrives cette semaine (S.freshSet) dans une serie qu'on suit
+   — dans sa liste, ou deja commencee — et pas encore vus. Une serie jamais
+   ouverte n'a rien de « nouveau » pour soi: tout y est neuf. */
+function nouveauxPourMoi(a){
+  if (!S.freshSet || !S.freshSet.size || !a.episodes.length) return 0;
+  let neufs = 0, suivie = isFav(a.key);
+  for (const e of a.episodes){
+    const p = getProgress(e);
+    if (p && (p.done || p.t > 20)) suivie = true;
+    if (S.freshSet.has(e.rel) && !(p && p.done)) neufs++;
+  }
+  return suivie ? neufs : 0;
+}
+function nouveauTagHTML(a){
+  const n = nouveauxPourMoi(a);
+  if (!n) return '';
+  return '<span class="tag new" title="' + esc(fmtCount(n, 'épisode arrivé', 'épisodes arrivés') + ' cette semaine, pas encore vu' + (n > 1 ? 's' : '')) + '">' +
+    (n === 1 ? 'Nouvel ép.' : n + ' nouveaux') + '</span>';
+}
 function posterHTML(a){
   const initials = a.title.split(/\s+/).slice(0,2).map(w => w[0]).join('').toUpperCase();
   const lecture  = !hasVideo(a);          // trouvable par la recherche, lisible seulement
@@ -174,7 +193,7 @@ function posterHTML(a){
       '<div class="ph">' + esc(initials) + '</div>' +
       artTag(a) +
       '<div class="veil"></div><div class="play"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="m6 4 14 8-14 8z"/></svg></div>' +
-      '<div class="tags">' +
+      '<div class="tags">' + nouveauTagHTML(a) +
         (a.quality ? '<span class="tag q">' + esc(a.quality) + '</span>' : '') +
         (a.lang ? '<span class="tag lang">' + esc(a.lang) + '</span>' : '') +
         (a.subs ? '<span class="tag subs">' + esc(a.subs) + '</span>' : '') + '</div>' +
@@ -183,7 +202,7 @@ function posterHTML(a){
     '</div>' +
     '<div class="tbody"><div class="tname">' + esc(a.title) + '</div>' +
       '<div class="tmeta">' + (lecture
-        ? fmtCount(docsTotal(a),'chapitre','chapitres') +
+        ? compteLectures(a) +
           (a.edits.length ? '<span class="sep"></span>' +
             fmtCount(a.edits.length,'edit','edits') : '')
         : a.episodes.length
@@ -235,24 +254,37 @@ function noteDetail(c){
  * etoiles qui se lisent, et rien qui laisse croire qu'il peut noter.
  */
 function rateHTML(cible){
-  const c = noteCible(cible);
+  let c = noteCible(cible);
+  /* Pas encore vu: l'avis des autres (IMDb, l'hote, les invites) se tait; il
+     ne reste que le sien, s'il en a pose un. Les etoiles restent: on peut
+     toujours noter, et la ligne ne saute pas quand l'episode est vu. */
+  const cachee = c.ep && c.note && !c.perso && noteCachee(findEp(c.id));
+  if (cachee) c = Object.assign({}, c, { note: 0, imdb: 0, inv: null, mine: 0 });
   const fige = S.shared && !S.peutNoter;       // un partage d'avant les notes d'invites
-  if (fige && !c.note) return '';
+  if (fige && !c.note && !cachee) return '';
   let etoiles = '';
   for (let i = 0; i < 5; i++){
     const plein = Math.max(0, Math.min(1, (c.note - i * 2) / 2));
     etoiles += '<span class="st">' + STAR_SVG +
       '<i style="width:' + (plein * 100).toFixed(1) + '%">' + STAR_SVG + '</i>' +
       (fige ? '' :
-        '<button class="hz l" data-rate-n="' + (i*2+1) + '" title="' + (i*2+1) + '/10"></button>' +
-        '<button class="hz r" data-rate-n="' + (i*2+2) + '" title="' + (i*2+2) + '/10"></button>') +
+        '<button class="hz l" data-rate-n="' + (i*2+1) + '" title="' + (i*2+1) + '/10" tabindex="-1" aria-hidden="true"></button>' +
+        '<button class="hz r" data-rate-n="' + (i*2+2) + '" title="' + (i*2+2) + '/10" tabindex="-1" aria-hidden="true"></button>') +
       '</span>';
   }
-  const detail = noteDetail(c);
+  const detail = cachee ? 'Note cachée tant que tu ne l’as pas vu (Paramètres › Anti-spoiler)' : noteDetail(c);
+  /* Au clavier, les dix demi-etoiles faisaient dix arrets de Tab par ligne:
+     le groupe est un seul curseur (fleches par demi-etoile). Les demi-boutons
+     restent pour la souris et le doigt. */
+  const curseur = fige ? '' :
+    ' role="slider" tabindex="0" aria-label="' + (cible.startsWith('e:') ? 'Note de l’épisode' : 'Note de la série') + '"' +
+    ' aria-valuemin="0" aria-valuemax="10" aria-valuenow="' + (c.perso || 0) + '"' +
+    ' aria-valuetext="' + esc(c.perso ? fmtNote(c.perso) + ' sur 10' : 'pas encore noté') + '"';
   return '<span class="rate' + (fige ? '' : ' set') + (c.note ? ' has' : '') +
-      (c.note && !c.perso ? ' ext' : '') + '" data-rate="' + esc(cible) + '"' +
+      (c.note && !c.perso ? ' ext' : '') + (cachee ? ' cachee' : '') + '" data-rate="' + esc(cible) + '"' + curseur +
       (detail ? ' title="' + esc(detail) + '"' : '') + '>' + etoiles +
     (c.note ? '<span class="val">' + fmtNote(c.note) + '<small>/10</small></span>' : '') +
+    (cachee ? '<span class="cache">Note cachée</span>' : '') +
   '</span>';
 }
 /** Bloc de notation d'une serie, sur sa fiche comme sur sa page de lecture. */
@@ -264,7 +296,7 @@ function noteBoxHTML(a){
   const peut = !S.shared || S.peutNoter;
   const hote = !S.shared || S.estHote;
   const detail = c.perso ? (hote ? 'Ma note ' : 'Ta note ') + fmtNote(c.perso)
-               : peut ? 'Clique pour noter'
+               : peut ? (matchMedia('(pointer:coarse)').matches ? 'Touche pour noter' : 'Clique pour noter')
                : c.auto && c.note ? 'Moyenne des \u00e9pisodes' : '';
 
   return '<div class="ratebox" data-notebox="' + esc(a.key) + '">' +
@@ -318,12 +350,35 @@ function poserNote(btn){
   if (!box) return;
   const c = noteCible(box.dataset.rate);
   const n = normNote(btn.dataset.rateN);
-  const val = (n === c.perso) ? 0 : n;         // recliquer sa propre etoile la retire
-  toast(val ? 'Ta note : ' + fmtNote(val) + '/10' : 'Note retirée', 'ok');
-  if (S.shared){ envoyerNote(box.dataset.rate, val); return; }
-  if (c.ep) setEpNote(c.id, val); else setNote(c.id, val);
-  majNotes(box.dataset.rate);
+  noterValeur(box.dataset.rate, (n === c.perso) ? 0 : n);   // recliquer sa propre etoile la retire
 }
+function noterValeur(cible, val){
+  const c = noteCible(cible);
+  toast(val ? 'Ta note : ' + fmtNote(val) + '/10' : 'Note retirée', 'ok');
+  if (val && typeof inviterCompte === 'function') inviterCompte();
+  if (S.shared){ envoyerNote(cible, val); return; }
+  if (c.ep) setEpNote(c.id, val); else setNote(c.id, val);
+  majNotes(cible);
+}
+/* Le curseur de note: fleches par demi-etoile, Debut retire, Fin met 10.
+   Les etoiles sont redessinees: le focus revient sur le nouveau curseur. */
+document.addEventListener('keydown', (ev) => {
+  const box = ev.target.closest && ev.target.closest('[role=slider][data-rate]');
+  if (!box || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+  const avant = noteCible(box.dataset.rate).perso || 0;
+  const pas = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[ev.key];
+  let val = pas ? avant + pas : ev.key === 'Home' ? 0 : ev.key === 'End' ? 10 : null;
+  if (val === null) return;
+  ev.preventDefault(); ev.stopPropagation();
+  val = Math.max(0, Math.min(10, val));
+  if (val === avant) return;
+  const cible = box.dataset.rate;
+  noterValeur(cible, val);
+  setTimeout(() => {
+    const neuf = document.querySelector('[role=slider][data-rate="' + CSS.escape(cible) + '"]');
+    if (neuf && neuf !== document.activeElement) neuf.focus({ preventScroll: true });
+  }, 0);
+}, true);
 
 /** Tuile de la rangée « Reprendre »: vidéo, chapitre de scan ou tome. */
 function resumeTileHTML(c){
@@ -386,6 +441,7 @@ function tileHTML(e){
         (e.play === 'ts' ? '<span class="tag ts">.ts</span>' : '') +
         (S.freshSet && S.freshSet.has(e.rel) ? '<span class="tag new">Nouveau</span>' : '') +
         (p && p.done ? '<span class="tag done">Vu</span>' : '') +
+        (hlEstLa(e.rel) ? '<span class="tag hl" title="Téléchargé : lisible sans réseau">Hors ligne</span>' : '') +
       '</div>' +
       (pct > 0 ? '<div class="bar"><i style="width:' + pct.toFixed(1) + '%"></i></div>' : '') +
     '</div>' +
@@ -402,7 +458,7 @@ function tileHTML(e){
 function statsSansEpisode(a){
   const bouts = [];
   if (a.edits.length) bouts.push(fmtCount(a.edits.length,'edit','edits'), fmtSize(a.editSize));
-  if (hasReading(a))  bouts.push(fmtCount(docsTotal(a),'chapitre','chapitres'));
+  if (hasReading(a))  bouts.push(compteLectures(a));
   if (!bouts.length)  bouts.push('vide');
   return bouts.map(b => '<span>' + esc(b) + '</span>').join('<span class="sep"></span>');
 }
@@ -421,15 +477,16 @@ function renderAnime(key){
 
   const season    = sansEp ? null : a.seasons.get(seasonKey);
   const next = nextUnwatched(a);
+  const carte = !sansEp && store.get('carteNotes', false) === true && aUneCarte(a);
   const initials = a.title.split(/\s+/).slice(0,2).map(w => w[0]).join('').toUpperCase();
 
   view.innerHTML =
     '<div class="dhero">' +
       '<div class="dhero-bg">' + artTag(a, true) + '</div>' +
-      '<button class="backbtn" data-go="home">‹ Retour</button>' +
+      '<button class="backbtn" data-retour>‹ ' + esc(libelleRetour()) + '</button>' +
       '<div class="dtop">' +
         '<div class="dposter">' + (a.art ? artTag(a) :
-            '<div class="ph" style="display:grid;place-items:center;height:100%;font-size:2.2rem;font-weight:800;color:rgba(255,255,255,.14)">' + esc(initials) + '</div>') + '</div>' +
+            '<div class="ph ph-initiales">' + esc(initials) + '</div>') + '</div>' +
         '<div class="dinfo">' +
           '<h1>' + esc(a.title) + '</h1>' +
           '<div class="dstats">' +
@@ -454,22 +511,128 @@ function renderAnime(key){
                '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M13 3v5h5"/></svg>' +
                esc(readingLabels(a).join(' · ')) + '</button>' : '') +
             favButtonHTML(a.key) +
+            (typeof boutonSuiteHTML === 'function' ? boutonSuiteHTML(a) : '') +
           '</div>' +
         '</div>' +
       '</div>' +
     '</div>' +
+    (carte ? vueEpisodesHTML(true) + carteNotesHTML(a) :
+    (aUneCarte(a) ? vueEpisodesHTML(false) : '') +
     (a.seasonList.length > 1 ? '<div class="seasons">' + a.seasonList.map(s =>
         '<button class="sbtn' + (s.key === seasonKey ? ' on' : '') + '" data-season="' + esc(s.key) + '">' +
         esc(s.label) + '<small>' + s.eps.length + '</small></button>').join('') + '</div>' : '') +
-    (sansEp ? '' : '<div class="eplist">' + season.eps.map(epHTML).join('') + '</div>');
+    (sansEp ? '' : '<div class="eplist">' + season.eps.map(epHTML).join('') + '</div>'));
 
   paintCats(a);
+  if (carte) brancherCarteNotes(view);
   // pas de scrollIntoView ici: la navigation remonte déjà la page, et un simple
   // changement de saison doit laisser la vue exactement où elle est
   $$('[data-season]', view).forEach(b => b.addEventListener('click', () => {
     S.seasonKey = b.dataset.season; renderAnime(key); hydrate();
   }));
 }
+
+/* ---------------------------------------------- carte des notes -----
+ * Les notes IMDb d'une serie d'un coup d'oeil: une ligne par saison, une
+ * case par episode, d'autant plus doree que l'episode est bien note. On y
+ * voit tout de suite les sommets d'une serie et ses creux.
+ * Six paliers d'une seule teinte (l'or des etoiles), du sombre au clair; le
+ * chiffre est ecrit dans chaque case: la carte se lit aussi sans les
+ * couleurs. Les films, OAV et speciaux n'y sont pas: ils n'ont pas de place
+ * dans une saison.
+ * Anti-spoiler: un episode pas encore vu reste gris et sans chiffre
+ * (reglage « Cacher les notes »), comme dans la liste.
+ * Un clic sur une case ouvre la page de l'episode.
+ */
+const CHALEUR_PALIERS = [7, 7.5, 8, 8.5, 9];
+const CHALEUR_LIBELLES = ['moins de 7', '7', '7,5', '8', '8,5', '9 et plus'];
+function palierNote(n){ let i = 0; while (i < CHALEUR_PALIERS.length && n >= CHALEUR_PALIERS[i]) i++; return i; }
+function saisonsDeLaCarte(a){ return a.seasonList.filter(s => s.eps.length && (s.rank || seasonRank(s.key))[0] < 900); }
+/** Assez de notes pour qu'une carte dise quelque chose: trois au moins. */
+function aUneCarte(a){
+  let n = 0;
+  for (const s of saisonsDeLaCarte(a)) for (const e of s.eps) if (epImdbOf(e.rel) && ++n >= 3) return true;
+  return false;
+}
+function vueEpisodesHTML(carte){
+  return '<div class="vue-eps" role="tablist" aria-label="Affichage des épisodes">' +
+    '<button type="button" role="tab" aria-selected="' + !carte + '" data-vue-eps="liste">Épisodes</button>' +
+    '<button type="button" role="tab" aria-selected="' + carte + '" data-vue-eps="carte">Carte des notes</button></div>';
+}
+function carteNotesHTML(a){
+  const saisons = saisonsDeLaCarte(a);
+  const cols = Math.max(...saisons.map(s => s.eps.length));
+  let cachees = 0, sans = 0;
+  const lignes = saisons.map(s => {
+    const m = String(s.label).match(/^saison\s*(\d+)$/i);
+    const court = m ? 'S' + m[1] : s.label;
+    return '<div class="hc-ligne" role="row"><span class="hc-saison" role="rowheader" title="' + esc(s.label) + '">' + esc(court) + '</span>' +
+      s.eps.map((e, i) => {
+        const n = epImdbOf(e.rel), p = getProgress(e), vu = !!(p && p.done);
+        const cache = n && noteCachee(e);
+        const classe = !n ? 'vide' : cache ? 'cache' : 'p' + palierNote(n);
+        if (cache) cachees++; else if (!n) sans++;
+        const titre = titreEpisode(e);
+        return '<button type="button" role="gridcell" class="hc ' + classe + (vu ? ' vu' : '') + '" data-ep-page="' + esc(e.rel) + '"' +
+          ' data-hc-n="' + (n && !cache ? fmtNote(n) : '') + '" data-hc-ou="' + esc(s.label + ' · Ép. ' + (i + 1)) + '"' +
+          ' data-hc-titre="' + esc(titre) + '" data-hc-etat="' + (cache ? 'cache' : !n ? 'vide' : '') + (vu ? ' vu' : '') + '"' +
+          ' aria-label="' + esc(s.label + ', épisode ' + (i + 1) + ' : ' +
+            (cache ? 'note cachée' : n ? 'IMDb ' + fmtNote(n) : 'pas de note') + (vu ? ', vu' : '')) + '">' +
+          (n && !cache ? fmtNote(n) : '') + '</button>';
+      }).join('') + '</div>';
+  }).join('');
+  const entete = '<div class="hc-ligne hc-tete" aria-hidden="true"><span class="hc-saison"></span>' +
+    Array.from({ length: cols }, (_, i) => '<span>' + (cols <= 30 || (i + 1) % 5 === 0 || i === 0 ? i + 1 : '') + '</span>').join('') + '</div>';
+  return '<section class="carte-notes" aria-label="Carte des notes IMDb">' +
+    '<div class="hc-legende" aria-hidden="true"><span class="hc-leg-titre">IMDb</span>' +
+      CHALEUR_LIBELLES.map((l, i) => '<span class="hc-leg"><i class="hc p' + i + '"></i>' + esc(l) + '</span>').join('') +
+      (cachees ? '<span class="hc-leg"><i class="hc cache"></i>pas encore vu</span>' : '') +
+      (sans ? '<span class="hc-leg"><i class="hc vide"></i>pas de note</span>' : '') +
+    '</div>' +
+    '<div class="hc-defile"><div class="hc-grille" role="grid" style="--hc-cols:' + cols + '">' + entete + lignes + '</div></div>' +
+    '<div class="hc-bulle" role="tooltip" hidden></div>' +
+  '</section>';
+}
+/* La bulle d'une case, au survol comme au clavier: la note d'abord, puis ou
+   et quoi. Le texte passe par textContent (un titre vient d'un fichier). */
+function brancherCarteNotes(view){
+  const sec = view.querySelector('.carte-notes');
+  if (!sec) return;
+  const bulle = sec.querySelector('.hc-bulle');
+  const montrer = (c) => {
+    bulle.replaceChildren();
+    const fort = document.createElement('b');
+    const etat = c.dataset.hcEtat || '';
+    fort.textContent = etat.startsWith('cache') ? 'Note cachée' : etat.startsWith('vide') ? 'Pas de note' : c.dataset.hcN + ' sur IMDb';
+    const ou = document.createElement('span');
+    ou.textContent = c.dataset.hcOu + (/\bvu\b/.test(etat) ? ' · vu' : '');
+    const titre = document.createElement('span');
+    titre.className = 'hc-bulle-titre';
+    titre.textContent = c.dataset.hcTitre;
+    bulle.append(fort, ou, titre);
+    bulle.hidden = false;
+    const r = c.getBoundingClientRect(), s = sec.getBoundingClientRect();
+    const x = Math.min(Math.max(r.left + r.width / 2 - s.left, 90), s.width - 90);
+    bulle.style.left = x + 'px';
+    bulle.style.top = (r.top - s.top - 8) + 'px';
+  };
+  const cacher = () => { bulle.hidden = true; };
+  sec.addEventListener('pointerover', (ev) => { const c = ev.target.closest('.hc-grille .hc'); if (c) montrer(c); });
+  sec.addEventListener('pointerleave', cacher);
+  sec.addEventListener('focusin', (ev) => { const c = ev.target.closest('.hc-grille .hc'); if (c) montrer(c); });
+  sec.addEventListener('focusout', cacher);
+  sec.querySelector('.hc-defile').addEventListener('scroll', cacher, { passive: true });
+}
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-vue-eps]');
+  if (!b) return;
+  store.set('carteNotes', b.dataset.vueEps === 'carte');
+  const y = scrollY;
+  renderAnime(S.animeKey); hydrate();
+  scrollTo(0, y);
+  const neuf = document.querySelector('[data-vue-eps="' + b.dataset.vueEps + '"]');
+  if (neuf) neuf.focus({ preventScroll: true });
+});
 
 /* ------------------------------------------------- page light novel - */
 /** Intitulé global: « Light novel » s'il n'y a qu'un type de collection. */
@@ -486,6 +649,17 @@ function docsTotal(a){
          a.scanGroups.reduce((n,g) => n + g.chapters.length, 0);
 }
 function hasReading(a){ return a.docGroups.length > 0 || a.scanGroups.length > 0; }
+/* Le meme compteur disait « chapitres » sur l'affiche, « documents » sur la
+   fiche et « elements » ailleurs: un seul mot, choisi selon ce qu'il y a. */
+function compteLectures(a){
+  const ch = a.scanGroups.reduce((n, g) => n + g.chapters.length, 0);
+  const vols = a.docGroups.reduce((n, g) => n + g.volumes.length, 0);
+  const libres = a.docGroups.reduce((n, g) => n + g.loose.length, 0);
+  if (ch && !vols && !libres) return fmtCount(ch, 'chapitre', 'chapitres');
+  if (vols && !ch && !libres) return fmtCount(vols, 'tome', 'tomes');
+  if (libres && !ch && !vols) return fmtCount(libres, 'document', 'documents');
+  return fmtCount(ch + vols + libres, 'lecture', 'lectures');
+}
 /* Une serie sans le moindre episode ne se regarde pas: elle ne vit que dans
    l'onglet de lecture. L'ecarter des rangees et de la liste des series evite
    une vignette qui promet une video dont il n'existe aucun fichier. */
@@ -518,7 +692,7 @@ function chapCardHTML(a, g, c){
       (pct > 0 && !done ? '<span class="bar"><i style="width:' + pct.toFixed(1) + '%"></i></span>' : '') +
     '</span>' +
     '<span class="vmeta"><b>' + esc(c.title) + '</b>' +
-      '<em>' + (seen != null && !done ? 'page ' + (seen + 1) + ' / ' + c.pages.length : fmtCount(c.pages.length,'page','pages')) + '</em>' +
+      '<em>' + (seen != null && !done ? 'page ' + (seen.p + 1) + ' / ' + c.pages.length : fmtCount(c.pages.length,'page','pages')) + '</em>' +
     '</span></button>';
 }
 function findChapter(spec){
@@ -558,11 +732,11 @@ function renderDocs(key){
       '<button class="backbtn" data-anime="' + esc(a.key) + '">‹ ' + esc(a.title) + '</button>' +
       '<div class="dtop">' +
         '<div class="dposter">' + (a.art ? artTag(a) :
-          '<div class="ph" style="display:grid;place-items:center;height:100%;font-size:2.2rem;font-weight:800;color:rgba(255,255,255,.14)">' + esc(initials) + '</div>') + '</div>' +
+          '<div class="ph ph-initiales">' + esc(initials) + '</div>') + '</div>' +
         '<div class="dinfo">' +
           '<h1>' + esc(readingLabels(a).join(' · ')) + '</h1>' +
           '<div class="dstats"><span>' + esc(a.title) + '</span><span class="sep"></span>' +
-            '<span>' + fmtCount(docsTotal(a), 'document', 'documents') + '</span></div>' +
+            '<span>' + esc(compteLectures(a)) + '</span></div>' +
           descHTML(a) +
           noteBoxHTML(a) +
         '</div>' +
@@ -587,7 +761,7 @@ function docPosterHTML(a){
     '</div>' +
     '<div class="tbody"><div class="tname">' + esc(a.title) + '</div>' +
       '<div class="tmeta">' + esc(readingLabels(a).join(' · ')) + '<span class="sep"></span>' +
-      fmtCount(docsTotal(a), 'élément', 'éléments') + '</div></div></div>';
+      esc(compteLectures(a)) + '</div></div></div>';
 }
 /** Le changement de format ne redessine que la page documents, sans bouger la vue. */
 function wireFormatSwitches(view, a, key){
@@ -712,7 +886,9 @@ function epHTML(e){
   const p = getProgress(e);
   const pct = p && p.d ? Math.min(100, p.t / p.d * 100) : 0;
   const left = p && p.d && !p.done && p.t > 20 ? ' · ' + fmtTime(p.d - p.t) + ' restantes' : '';
-  return '<div class="ep" tabindex="0" data-play="' + esc(e.rel) + '">' +
+  const nom = (e.ep != null ? 'Épisode ' + e.ep + ', ' : '') + titreEpisode(e) +
+              (p && p.done ? ', vu' : pct > 1 ? ', vu à ' + Math.round(pct) + ' %' : '');
+  return '<div class="ep' + (p && p.done ? ' fini' : '') + '" role="button" tabindex="0" aria-label="' + esc(nom) + '" data-play="' + esc(e.rel) + '">' +
     '<div class="num">' + (e.ep != null ? esc(e.ep) : '•') + '</div>' +
     '<div class="epth' + classeSpoil(e) + '" data-thumb="' + esc(e.rel) + '">' +
       (pct > 0 ? '<div class="bar" style="z-index:2"><i style="width:' + pct.toFixed(1) + '%"></i></div>' : '') +
@@ -720,6 +896,7 @@ function epHTML(e){
     '<div class="epinfo"><b>' + esc(titreEpisode(e)) + '</b>' +
       '<div class="sub">' + fmtSize(e.size) + '<span class="sep"></span><span class="mono">.' + esc(e.ext) + '</span>' +
       (e.play === 'ts' ? '<span class="chip ts">MPEG-TS</span>' : '') +
+      (S.freshSet && S.freshSet.has(e.rel) && !(p && p.done) ? '<span class="chip new">Nouveau</span>' : '') +
       (p && p.done ? '<span class="chip">Vu</span>' : '') + esc(left) + '</div>' +
     '</div>' +
     rateHTML('e:' + e.rel) +
@@ -746,18 +923,22 @@ function normaliserTexte(t){
   return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ').trim();
 }
+/* Deux lettres inversees (« tnesei ») comptent pour une faute, pas deux:
+   c'est la faute de frappe la plus courante (distance de Damerau). */
 function distanceEdition(a, b, max){
   if (Math.abs(a.length - b.length) > max) return max + 1;
-  let prec = Array.from({ length: b.length + 1 }, (_, k) => k);
+  let avant = null, prec = Array.from({ length: b.length + 1 }, (_, k) => k);
   for (let i = 1; i <= a.length; i++){
     const cour = [i];
     let mini = i;
     for (let k = 1; k <= b.length; k++){
-      cour[k] = Math.min(prec[k] + 1, cour[k - 1] + 1, prec[k - 1] + (a[i - 1] === b[k - 1] ? 0 : 1));
-      if (cour[k] < mini) mini = cour[k];
+      let v = Math.min(prec[k] + 1, cour[k - 1] + 1, prec[k - 1] + (a[i - 1] === b[k - 1] ? 0 : 1));
+      if (avant && k > 1 && a[i - 1] === b[k - 2] && a[i - 2] === b[k - 1]) v = Math.min(v, avant[k - 2] + 1);
+      cour[k] = v;
+      if (v < mini) mini = v;
     }
     if (mini > max) return max + 1;
-    prec = cour;
+    avant = prec; prec = cour;
   }
   return prec[b.length];
 }
@@ -800,6 +981,9 @@ function searchLibrary(q){
       [1, normaliserTexte(descOf(a.key)).split(' ')]
     ];
     let score = titre.includes(brut) ? 10 : 0, accordes = 0;
+    // les mots colles ou decoupes autrement: « shingekinokyojin », « mushokutensei »
+    const colle = brut.replace(/ /g, '');
+    if (!score && colle.length >= 5 && titre.replace(/ /g, '').includes(colle)) score = 10;
     for (const j of jetons){
       let mieux = 0;
       for (const [poids, mots] of champs) mieux = Math.max(mieux, poids * accordMot(j, mots));
@@ -808,7 +992,44 @@ function searchLibrary(q){
     if (score >= 10 || accordes >= besoin) trouves.push({ a, score });
   }
   trouves.sort((x, y) => y.score - x.score || naturalCompare(x.a.title, y.a.title));
-  return { cats, series: trouves.map(t => t.a) };
+  return { cats, series: trouves.map(t => t.a), episodes: episodesParTitre(jetons, brut) };
+}
+/* Les episodes par leur titre (« la lettre de Roxy »), avec la meme
+   tolerance. Pas ceux qui n'ont qu'un numero, ni ceux dont l'anti-spoiler
+   cache le titre: le resultat le devoilerait. */
+const EPISODES_TROUVES_MAX = 24;
+function episodesParTitre(jetons, brut){
+  if (brut.length < 3) return [];
+  const l = [];
+  for (const a of S.animes) for (const e of a.episodes){
+    if (!e.title || /^Épisode\s/.test(e.title) || titreEpisode(e) !== e.title) continue;
+    const t = normaliserTexte(e.title), mots = t.split(' ');
+    let score = t.includes(brut) ? 10 : 0, ok = true;
+    for (const j of jetons){
+      const v = accordMot(j, mots);
+      if (v < .75){ ok = false; break; }
+      score += v;
+    }
+    if (ok || score >= 10) l.push({ e, score });
+  }
+  l.sort((x, y) => y.score - x.score || naturalCompare(x.e.anime, y.e.anime) || x.e.idx - y.e.idx);
+  return l.slice(0, EPISODES_TROUVES_MAX).map(x => x.e);
+}
+/* Rien trouve: le titre le plus proche de ce qui a ete tape, s'il l'est
+   assez (une faute sur trois lettres au plus). */
+function tuVoulaisDire(q){
+  const brut = normaliserTexte(q);
+  if (brut.length < 3) return null;
+  let best = null;
+  for (const a of S.animes){
+    for (const nom of [a.title, a.key]){
+      const n = normaliserTexte(nom);
+      const max = Math.max(1, Math.floor(brut.length / 3));
+      const d = Math.min(distanceEdition(brut, n, max), distanceEdition(brut, n.slice(0, brut.length), max));
+      if (d <= max && (!best || d < best.d)) best = { a, d };
+    }
+  }
+  return best && best.a;
 }
 
 /* ------------------------------------------------- filtres séries --- */
@@ -907,18 +1128,24 @@ function renderEpisode(rel){
             rateHTML('e:' + ep.rel) + '</div>' +
           '<div class="hero-actions">' +
             '<button class="btn btn-light" data-play="' + esc(ep.rel) + '">' + LIRE + 'Lecture</button>' +
-            (edits.length ? '<button class="btn btn-ghost" data-edits-ep="' + esc(ep.rel) + '">⚡ ' +
+            (typeof boutonHorsLigneHTML === 'function' ? boutonHorsLigneHTML(ep) : '') +
+            (edits.length ? '<button class="btn btn-ghost" data-edits-ep="' + esc(ep.rel) + '">' + '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>' +
               fmtCount(edits.length, 'edit', 'edits') + ' de l’épisode</button>' : '') +
           '</div>' +
         '</div>' +
       '</div>' +
     '</div>' +
-    (edits.length
+    // pas encore vu: le nombre seulement — un titre tire du nom du fichier peut gacher la surprise
+    (edits.length && !episodeDebloque(ep)
+      ? '<div class="empty"><b>' + fmtCount(edits.length, 'edit attend', 'edits attendent') + ' cet épisode</b>' +
+          'Ils racontent l’épisode : regarde-le d’abord, ou ouvre-les quand même avec le bouton du haut.</div>'
+      : edits.length
       ? '<section class="searchsec"><div class="row-head"><h2>Edits de cet épisode</h2><span class="cnt">' +
           fmtCount(edits.length, 'edit', 'edits') + '</span></div><div class="ep-edits">' +
           edits.map(x => '<button class="ep-edit" data-edits-ep="' + esc(ep.rel) + '" data-depuis="' + esc(x.rel) + '">' +
             LIRE + esc(x.title) + '</button>').join('') + '</div></section>'
-      : '<div class="empty"><b>Aucun edit rangé sur cet épisode</b>Les edits se rangent par épisode dans annoter-edits.html.</div>');
+      : '<div class="empty"><b>' + (peutReperer() ? 'Aucun edit rangé sur cet épisode' : 'Pas encore d’edits pour cet épisode') + '</b>' +
+          (peutReperer() && a.edits.length ? 'Range les edits par épisode dans Paramètres › Administration.' : '') + '</div>');
 }
 
 /* La saison ouverte par defaut sur la fiche d'une serie: celle ou l'on en
@@ -938,10 +1165,13 @@ function renderList(kind){
   const view = $('#view-list'); view.hidden = false;
 
   if (kind === 'search'){
-    const { cats, series } = searchLibrary(S.query);
+    const { cats, series, episodes } = searchLibrary(S.query);
     const bits = [];
     if (cats.length)   bits.push(fmtCount(cats.length, 'catégorie', 'catégories'));
     if (series.length) bits.push(fmtCount(series.length, 'série', 'séries'));
+    if (episodes.length) bits.push(fmtCount(episodes.length, 'épisode', 'épisodes'));
+    const rien = !cats.length && !series.length && !episodes.length;
+    const proche = rien ? tuVoulaisDire(S.query) : null;
 
     const section = (head, items) =>
       '<section class="searchsec"><div class="row-head">' + head +
@@ -949,11 +1179,20 @@ function renderList(kind){
         '<div class="gridview posters">' + items.map(a => posterHTML(a)).join('') + '</div></section>';
 
     view.innerHTML = '<div class="pagehead"><h1>Résultats pour « ' + esc(S.query) + ' »</h1>' +
-      '<p>' + esc(bits.join(' · ') || 'aucun résultat') + '</p></div>' +
+      '<p>' + esc(bits.join(' · ') || 'aucun titre') + '</p></div>' +
       cats.map(c => section('<span class="catlabel">Catégorie</span><h2>' + esc(c.label) + '</h2>', c.items)).join('') +
       (series.length ? section('<h2>Séries</h2>', series) : '') +
-      (!cats.length && !series.length
-        ? '<div class="empty"><div class="big">🔍</div><b>Rien trouvé</b>Essaie un nom de série ou de catégorie.</div>' : '');
+      (episodes.length ? '<section class="searchsec"><div class="row-head"><h2>Épisodes</h2><span class="cnt">' +
+          fmtCount(episodes.length, 'épisode', 'épisodes') + '</span></div>' +
+          '<div class="gridview">' + episodes.map(tileHTML).join('') + '</div></section>' : '') +
+      (rien
+        ? '<div class="empty" data-sans-titre>' + LOUPE_VIDE + '<b>Aucun titre pour « ' + esc(S.query) + ' »</b>' +
+            (proche ? 'Tu voulais dire <button class="lien-proche" data-anime="' + esc(proche.key) + '">' + esc(proche.title) + '</button> ?'
+                    : 'Vérifie l’orthographe, ou essaie un mot plus court, un nom de série ou de catégorie.') +
+            '<button class="btn btn-ghost vider" data-vider-recherche>Effacer la recherche</button></div>' : '') +
+      // les repliques arrivent apres (lecture des sous-titres, ou reponse du partage)
+      '<section class="searchsec" id="replSec" hidden></section>';
+    if (typeof remplirRepliques === 'function') remplirRepliques(S.query);
     return;
   }
   /* « Tout » ne trie rien: les séries à regarder, les collections de scans et
@@ -976,18 +1215,42 @@ function renderList(kind){
     '</div>' +
     (list.length
       ? '<div class="gridview posters">' + list.map(a => posterHTML(a)).join('') + '</div>'
-      : '<div class="empty"><div class="big">🔍</div><b>Aucune série ne correspond</b>Retire un filtre pour élargir.</div>');
+      : '<div class="empty">' + LOUPE_VIDE + '<b>Rien à montrer ici</b>Aucune série dans cette liste pour l’instant.</div>');
   wireFilters(view);
 }
 
 /* ------------------------------------------------------ interactions */
+/* Le bouton Retour d'une fiche: la liste, la recherche ou le fil d'edits
+   d'ou elle a ete ouverte (S.origine, a sa position), sinon l'accueil. */
+function libelleRetour(){
+  const o = S.origine;
+  if (!o) return 'Accueil';
+  if (o.fil) return 'Fil des edits';
+  if (o.query) return 'Résultats';
+  return { all: 'Toutes les séries', tout: 'Tout', docs: docsLabel() }[o.view] || 'Retour';
+}
+/* L'etat vide: une loupe dessinee comme celle de la recherche (l'emoji
+   changeait d'un telephone a l'autre, et se lisait « loupe inclinee »). */
+const LOUPE_VIDE = '<div class="big" aria-hidden="true"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>';
 document.addEventListener('click', (ev) => {
-  const t = ev.target.closest('[data-ep-page],[data-edits-ep],[data-rate-n],[data-forget],[data-fav],[data-play],[data-anime],[data-go],[data-rail],[data-doc],[data-docs],[data-scan],[data-edits],[data-edits-tous]');
+  if (!ev.target.closest('[data-vider-recherche]')) return;
+  S.query = ''; const q = $('#q'); q.value = ''; render(); q.focus();
+});
+document.addEventListener('click', (ev) => {
+  const t = ev.target.closest('[data-ep-page],[data-edits-ep],[data-rate-n],[data-forget],[data-fav],[data-play],[data-anime],[data-go],[data-retour],[data-rail],[data-doc],[data-docs],[data-scan],[data-edits],[data-edits-tous]');
   if (!t) return;
+  if (t.dataset.retour !== undefined){
+    // l'historique sait y revenir (18-retour.js), position comprise
+    if (S.origine && history.state && history.state.netflox) history.back();
+    else { S.view = 'home'; S.query = ''; $('#q').value = ''; render(); scrollTo(0, 0); }
+    return;
+  }
   // la page d'un episode (depuis le fil d'edits), et le fil des edits d'un episode
   if (t.dataset.epPage){
-    if (!ED.hidden) closeEdits();
+    const depuisFil = quitterFilPourFiche();
     S.view = 'episode'; S.epRel = t.dataset.epPage; S.query = ''; $('#q').value = '';
+    if (depuisFil) S.origine = depuisFil;
     render(); scrollTo(0, 0); return;
   }
   if (t.dataset.editsEp){ openEditsEpisode(t.dataset.editsEp, t.dataset.depuis); return; }
@@ -1014,7 +1277,9 @@ document.addEventListener('click', (ev) => {
     ev.preventDefault(); ev.stopPropagation();
     const key = t.dataset.fav;
     setFav(key, !isFav(key));
-    render();
+    // sur la fiche: seulement le bouton (refaire la fiche, c'etait des milliers d'elements)
+    if (S.view === 'anime' && !S.query && t.matches('.fav')){ t.outerHTML = favButtonHTML(key); paintNav(); }
+    else render();
     return;
   }
   if (t.dataset.rail){
@@ -1033,21 +1298,55 @@ document.addEventListener('click', (ev) => {
     render(); window.scrollTo(0, 0); return;
   }
   if (t.dataset.anime){
-    if (!ED.hidden) closeEdits();          // le nom de l'œuvre, cliqué depuis le fil
-    S.view = 'anime'; S.animeKey = t.dataset.anime; S.seasonKey = null;
-    S.query = ''; $('#q').value = ''; render(); window.scrollTo(0,0); return;
+    const depuisFil = quitterFilPourFiche();   // le nom de l'œuvre, cliqué depuis le fil
+    const aller = () => {
+      S.view = 'anime'; S.animeKey = t.dataset.anime; S.seasonKey = null;
+      S.query = ''; $('#q').value = '';
+      if (depuisFil) S.origine = depuisFil;
+      render(); window.scrollTo(0,0);
+    };
+    if (!depuisFil && t.matches('.tile.poster')) versLaFiche(t, aller); else aller();
+    return;
   }
   if (t.dataset.go)   { S.view = t.dataset.go; S.query = ''; $('#q').value = ''; render(); window.scrollTo(0,0); }
 });
+/* L'affiche cliquee grandit et devient celle de la fiche (View Transitions,
+   qu'ont Chrome, Edge, Opera et le WebView2 de l'app). Le reste de la page se
+   fond de l'une a l'autre. Sans l'API, sans affiche chargee, ou quand le
+   systeme demande moins d'animations: la fiche s'affiche tout de suite. */
+function versLaFiche(tuile, faire){
+  const img = tuile.querySelector('img[data-art]');
+  const sobre = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!document.startViewTransition || !img || !img.complete || !img.naturalWidth || sobre || document.hidden){ faire(); return; }
+  img.style.viewTransitionName = 'affiche';
+  let cible = null;
+  const vt = document.startViewTransition(() => {
+    img.style.viewTransitionName = '';
+    faire();
+    cible = document.querySelector('#view-anime .dposter img');
+    if (cible) cible.style.viewTransitionName = 'affiche';
+  });
+  vt.finished.finally(() => { if (cible) cible.style.viewTransitionName = ''; });
+}
+/* Depuis le fil d'edits, le nom de l'oeuvre ou l'episode mene a sa page; le
+   retour du telephone ramene au fil, au meme endroit (edGarder). Renvoie
+   l'origine a poser sur la fiche, ou null hors du fil. */
+function quitterFilPourFiche(){
+  if (ED.hidden) return null;
+  edGarder();
+  closeEdits();
+  return { fil: true, view: S.view, query: S.query, animeKey: S.animeKey, epRel: S.epRel,
+           seasonKey: S.seasonKey, docKey: S.docKey, y: scrollY };
+}
 /* Les tuiles se disent lien (vers une fiche) ou bouton (lecture): Entree
    les ouvre, et Espace aussi pour celles qui se disent bouton. */
 document.addEventListener('keydown', (ev) => {
-  const bouton = ev.key === ' ' && ev.target.matches('[role=button].tile');
+  if (typeof unCalqueOuvert === 'function' && unCalqueOuvert()) return;   // un ecran par-dessus: la page dessous ne repond pas
+  const bouton = ev.key === ' ' && ev.target.matches('[role=button]:is(.tile,.ep)');
   if ((ev.key === 'Enter' && ev.target.matches('.tile,.ep')) || bouton){ ev.target.click(); ev.preventDefault(); }
 });
 function findEp(rel){
-  for (const a of S.animes) for (const e of a.episodes) if (e.rel === rel) return e;
-  return null;
+  return S.epParRel.get(rel) || null;
 }
 /**
  * Rangées horizontales.
@@ -1121,7 +1420,9 @@ $('#q').addEventListener('input', (ev) => {
   const lancer = () => {
     const q = $('#q').value.trim();
     if (q === S.query) return;
-    S.query = q; render();
+    S.query = q;
+    if (typeof nouvelleRechercheRepliques === 'function') nouvelleRechercheRepliques();
+    render();
   };
   if (!ev.target.value.trim()) lancer();
   else rechercheT = setTimeout(lancer, 180);
@@ -1144,34 +1445,54 @@ addEventListener('keydown', (ev) => {
     if (ev.key === 'r' || ev.key === 'R'){ if (S.mode === 'fs' || S.mode === 'http') refresh(); }
   }
 });
-// nouveaux épisodes: on rescanne quand l'onglet revient au premier plan
+/* Nouveaux épisodes: on rescanne quand l'onglet revient au premier plan.
+   Pas a chaque fois: un scan local parcourt des dizaines de milliers de
+   fichiers, et par le lien l'index n'est refait que toutes les 3 minutes.
+   Jamais sous un lecteur, le fil, les scans ou l'annotation: l'ecran ouvert
+   ramerait, ou sa video serait coupee. */
+const RESCAN_RETOUR = 3 * 60e3;
 let lastScan = Date.now();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (S.mode !== 'fs' && S.mode !== 'http') return;
-  if (Date.now() - lastScan < 8000 || !$('#player').hidden || !$('#reader').hidden) return;
-  if (!$('#edits').hidden) return;             // rescanner sous le fil couperait la video
+  if (Date.now() - lastScan < RESCAN_RETOUR || unCalqueOuvert()) return;
   lastScan = Date.now();
   refresh();
 });
 
+/* « / » met le curseur dans la recherche: la barre le dit, avec une souris */
+if (matchMedia('(hover:hover) and (pointer:fine)').matches){
+  const q = $('#q'); if (q) { q.placeholder = 'Rechercher… (/)'; q.setAttribute('aria-keyshortcuts', '/'); }
+}
 /* drag & drop d'un dossier */
 const drop = $('#drop');
-['dragenter','dragover'].forEach(t => addEventListener(t, (ev) => { ev.preventDefault(); drop && drop.classList.add('hot'); }));
-['dragleave','drop'].forEach(t => addEventListener(t, (ev) => { ev.preventDefault(); if (ev.type === 'dragleave' && ev.relatedTarget) return; drop && drop.classList.remove('hot'); }));
+/* Seulement des fichiers (pas un texte ou une image tiree de la page), jamais
+   sur un lien de partage, et une bibliotheque deja chargee n'est remplacee
+   qu'apres confirmation. */
+const glisseDesFichiers = (ev) => !!(ev.dataTransfer && [...ev.dataTransfer.types].includes('Files')) && !S.shared;
+['dragenter','dragover'].forEach(t => addEventListener(t, (ev) => {
+  if (!glisseDesFichiers(ev)) return;
+  ev.preventDefault(); drop && drop.classList.add('hot');
+}));
+['dragleave','drop'].forEach(t => addEventListener(t, (ev) => {
+  if (!glisseDesFichiers(ev)) return;
+  ev.preventDefault(); if (ev.type === 'dragleave' && ev.relatedTarget) return; drop && drop.classList.remove('hot');
+}));
 addEventListener('drop', async (ev) => {
+  if (!glisseDesFichiers(ev)) return;
   ev.preventDefault();
-  const items = [...(ev.dataTransfer ? ev.dataTransfer.items : [])];
-  if (!items.length) return;
-  const out = [];
-  bar(20);
-  for (const it of items){
-    const entry = it.webkitGetAsEntry && it.webkitGetAsEntry();
-    if (entry){ S.rootName = S.rootName || entry.name; await readEntry(entry, [], out); }
-  }
-  if (!out.length) return bar(0);
-  S.mode = 'input'; S.pendingFiles = out.map(f => ({ ...f, path: f.path }));
-  await scan();
+  const entries = [...ev.dataTransfer.items].map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
+  if (!entries.length) return;
+  const lire = async () => {
+    const out = [];
+    bar(20);
+    for (const entry of entries){ S.rootName = entry.name; await readEntry(entry, [], out); }
+    if (!out.length) return bar(0);
+    S.mode = 'input'; S.pendingFiles = out.map(f => ({ ...f, path: f.path }));
+    await scan();
+  };
+  if (S.animes.length) toastAction('Remplacer la bibliothèque par « ' + entries[0].name + ' » ?', 'Remplacer', lire);
+  else lire();
 });
 
 $('#dirInput').addEventListener('change', async (ev) => {
@@ -1261,12 +1582,41 @@ function ouvrirCtx(e, x, y){
   const premier = CTX.querySelector('button');
   if (premier) premier.focus({ preventScroll: true });
 }
+let appuiLongT = 0, appuiLongDepart = null, appuiLongFait = 0;
+document.addEventListener('pointerdown', (ev) => {
+  if (ev.pointerType !== 'touch') return;
+  const t = ev.target.closest('[data-play]');
+  if (!t || t.tagName === 'BUTTON' || t.closest('#player') || ev.target.closest('.rate')) return;
+  const x = ev.clientX, y = ev.clientY;
+  appuiLongDepart = { x, y };
+  clearTimeout(appuiLongT);
+  appuiLongT = setTimeout(() => {
+    appuiLongDepart = null;
+    const e = findEp(t.dataset.play);
+    if (!e || !CTX.hidden) return;                 // Android l'a deja ouvert (contextmenu)
+    appuiLongFait = performance.now();
+    ouvrirCtx(e, x, y);
+  }, 500);
+}, true);
+const annulerAppuiLong = (ev) => {
+  if (!appuiLongDepart) return;
+  if (ev.type === 'pointermove' && Math.hypot(ev.clientX - appuiLongDepart.x, ev.clientY - appuiLongDepart.y) < 10) return;
+  clearTimeout(appuiLongT); appuiLongDepart = null;
+};
+['pointermove', 'pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, annulerAppuiLong, true));
+// le doigt qui se leve apres l'appui long ne lance pas l'episode
+document.addEventListener('click', (ev) => {
+  // (appuiLongFait a 0: aucun appui long encore; sans ce test, les clics des
+  // 800 premieres ms apres l'ouverture de la page etaient avales)
+  if (appuiLongFait && performance.now() - appuiLongFait < 800 && ev.target.closest('[data-play]')){ ev.preventDefault(); ev.stopPropagation(); }
+}, true);
 document.addEventListener('contextmenu', (ev) => {
   const t = ev.target.closest('[data-play]');
   if (!t || t.tagName === 'BUTTON' || t.closest('#player')) return;
   const e = findEp(t.dataset.play);
   if (!e) return;
   ev.preventDefault();
+  if (!CTX.hidden && appuiLongFait && performance.now() - appuiLongFait < 800) return;   // deja ouvert par l'appui long
   let x = ev.clientX, y = ev.clientY;
   if (!x && !y){ const r = t.getBoundingClientRect(); x = r.left + 24; y = r.top + r.height / 2; }   // touche Menu du clavier
   ouvrirCtx(e, x, y);

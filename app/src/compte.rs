@@ -75,6 +75,21 @@ fn assembler(a: &Objet, b: &Objet) -> Objet {
     out
 }
 
+/// edvus: les deux listes, et pour chaque edit le plus fort — 2 (vu quand il
+/// etait permis) ne redescend pas a 1. Les memes regles que partager.py et
+/// js/16-compte.js: avant, l'envoi recent ecrasait un 2 par un 1.
+pub fn fusionner_edvus(ancien: &Objet, recent: &Objet) -> Objet {
+    let mut out = assembler(ancien, recent);
+    for (rel, x) in ancien {
+        let a = x.as_f64().unwrap_or(0.0);
+        let r = out.get(rel).and_then(Value::as_f64).unwrap_or(0.0);
+        if x.is_number() && a > r {
+            out.insert(rel.clone(), x.clone());
+        }
+    }
+    out
+}
+
 /// fusionner_edstats: les mesures de l'envoi recent, mais le coeur de la
 /// decision la plus recente, d'ou qu'elle vienne.
 pub fn fusionner_edstats(ancien: &Objet, recent: &Objet) -> Objet {
@@ -100,7 +115,8 @@ pub fn fusionner_edstats(ancien: &Objet, recent: &Objet) -> Objet {
 }
 
 fn prefixe_date(k: &str) -> bool {
-    ["pg.", "rd.", "sc.", "fav."].iter().any(|p| k.starts_with(p))
+    // bilan.<mois>.<appareil>: le journal de « Ton annee », un seul appareil l'ecrit
+    ["pg.", "rd.", "sc.", "fav.", "bilan."].iter().any(|p| k.starts_with(p))
 }
 
 /// fusionner_donnees de partager.py.
@@ -121,7 +137,7 @@ pub fn fusionner_donnees(serveur: &Value, recu: &Objet) -> Objet {
         } else if k == "edstats" && v.is_object() && ici.is_object() {
             Value::Object(fusionner_edstats(ici.as_object().unwrap(), v.as_object().unwrap()))
         } else if k == "edvus" && v.is_object() && ici.is_object() {
-            Value::Object(assembler(ici.as_object().unwrap(), v.as_object().unwrap()))
+            Value::Object(fusionner_edvus(ici.as_object().unwrap(), v.as_object().unwrap()))
         } else {
             v.clone()
         };
@@ -152,10 +168,57 @@ pub fn fusionner_donnees(serveur: &Value, recu: &Objet) -> Objet {
 /* ------------------------------------------------------------- le compte -- */
 
 pub struct Compte {
-    pub fichier: Option<PathBuf>,
+    /// le fichier du compte; il peut changer en route: un compte renomme
+    /// depuis comptes.html est retrouve par sa marque « hote »
+    fichier: Mutex<Option<PathBuf>>,
+    racine: PathBuf,
     /// date du fichier tel que l'app l'a lu ou ecrit
     vu: Mutex<Option<SystemTime>>,
     abime_dit: AtomicBool,
+}
+
+/* Le verrou des comptes, commun avec partager.py: comptes/.verrou, cree en
+   exclusif le temps d'une relecture-fusion-ecriture. Sans lui, l'app et le
+   partage relisaient le meme compte en meme temps, et le second effacait ce
+   que le premier venait d'ecrire. Un verrou de plus de 10 s est un reste
+   (programme arrete net): il est repris. Au bout de 3 s on ecrit quand
+   meme: jamais bloque pour de bon. */
+struct Verrou(Option<PathBuf>);
+
+impl Verrou {
+    fn prendre(dossier: &Path) -> Verrou {
+        let f = dossier.join(".verrou");
+        for _ in 0..60 {
+            match fs::OpenOptions::new().write(true).create_new(true).open(&f) {
+                Ok(mut o) => {
+                    let _ = write!(o, "app {}", std::process::id());
+                    return Verrou(Some(f));
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    let vieux = fs::metadata(&f)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|d| d > Duration::from_secs(10));
+                    if vieux {
+                        let _ = fs::remove_file(&f);
+                    } else {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                Err(_) => return Verrou(None),
+            }
+        }
+        Verrou(None)
+    }
+}
+
+impl Drop for Verrou {
+    fn drop(&mut self) {
+        if let Some(f) = &self.0 {
+            let _ = fs::remove_file(f);
+        }
+    }
 }
 
 /// Une erreur passagere de Windows (le partage lit le fichier au meme moment):
@@ -183,14 +246,23 @@ pub fn maintenant_ms() -> f64 {
 }
 
 impl Compte {
-    pub fn new(fichier: Option<PathBuf>) -> Compte {
-        Compte { fichier, vu: Mutex::new(None), abime_dit: AtomicBool::new(false) }
+    pub fn new(fichier: Option<PathBuf>, racine: &Path) -> Compte {
+        Compte { fichier: Mutex::new(fichier), racine: racine.to_path_buf(), vu: Mutex::new(None), abime_dit: AtomicBool::new(false) }
+    }
+
+    pub fn a_un_fichier(&self) -> bool {
+        self.fichier.lock().unwrap().is_some()
+    }
+
+    fn fichier(&self) -> Option<PathBuf> {
+        self.fichier.lock().unwrap().clone()
     }
 
     /// { pseudo, hote, donnees } en JSON, ou « null ». si_change: null aussi
     /// quand rien n'a bouge depuis la derniere lecture ou ecriture de l'app.
     pub fn lire(&self, si_change: bool) -> String {
-        let Some(f) = &self.fichier else { return "null".into() };
+        let Some(f) = self.fichier() else { return "null".into() };
+        let f = &f;
         let maintenant = date(f);
         let mut vu = self.vu.lock().unwrap();
         if si_change && maintenant.is_some() && maintenant == *vu {
@@ -209,6 +281,7 @@ impl Compte {
     /// Relu juste avant d'ecrire: le partage a pu y poser ce qu'on a regarde
     /// sur le telephone. Ecrit a cote puis remplace: jamais un fichier a moitie.
     fn tenter(&self, f: &Path, donnees: &Objet) -> io::Result<()> {
+        let _verrou = Verrou::prendre(f.parent().unwrap_or(Path::new(".")));
         let mut c = lire_objet(f)?;
         let fusion = fusionner_donnees(c.get("donnees").unwrap_or(&Value::Null), donnees);
         c.insert("donnees".into(), Value::Object(fusion));
@@ -217,8 +290,10 @@ impl Compte {
         tmp.push(".app.tmp");
         let tmp = PathBuf::from(tmp);
         {
+            // compact: le compte de l'hote faisait ~280 Ko mis en forme, reecrit
+            // a chaque sauvegarde; partager.py et comptes.html le lisent pareil
             let mut sortie = fs::File::create(&tmp)?;
-            sortie.write_all(serde_json::to_string_pretty(&Value::Object(c)).unwrap_or_default().as_bytes())?;
+            sortie.write_all(serde_json::to_string(&Value::Object(c)).unwrap_or_default().as_bytes())?;
             sortie.sync_all()?;
         }
         fs::rename(&tmp, f)?;
@@ -227,12 +302,33 @@ impl Compte {
     }
 
     pub fn ecrire(&self, donnees: &Objet) {
-        let Some(f) = &self.fichier else { return };
-        for _ in 0..5 {
-            match self.tenter(f, donnees) {
+        let Some(mut f) = self.fichier() else { return };
+        let mut retrouve = false;
+        let mut essais = 0;
+        loop {
+            match self.tenter(&f, donnees) {
                 Ok(()) => return,
-                Err(e) if passagere(&e) => thread::sleep(Duration::from_millis(200)),
-                Err(e) => return self.abime(f, &e),
+                Err(e) if passagere(&e) && essais < 4 => {
+                    essais += 1;
+                    thread::sleep(Duration::from_millis(200));
+                }
+                // cinq essais bloques: on ne se tait plus
+                Err(e) if passagere(&e) => return self.abime(&f, &e),
+                // le fichier n'est plus la: le compte a ete renomme depuis
+                // comptes.html (nouveau nom de fichier). On retrouve le compte
+                // de l'hote une fois, au lieu de le dire « illisible ».
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !retrouve => {
+                    retrouve = true;
+                    match compte_hote(&self.racine.join("comptes")) {
+                        Some((autre, _)) if autre != f => {
+                            *self.fichier.lock().unwrap() = Some(autre.clone());
+                            *self.vu.lock().unwrap() = None;
+                            f = autre;
+                        }
+                        _ => return self.abime(&f, &e),
+                    }
+                }
+                Err(e) => return self.abime(&f, &e),
             }
         }
     }
@@ -240,15 +336,30 @@ impl Compte {
     /// Un fichier de compte illisible (tronque, edite a la main): on n'ecrit
     /// pas par-dessus, mais on ne se tait pas — la page croyait sauvegarder.
     fn abime(&self, f: &Path, e: &io::Error) {
-        eprintln!("Compte illisible, rien ecrit : {} {e}", f.display());
+        crate::journal::ecrire(&format!("Compte pas ecrit : {} {e}", f.display()));
         if self.abime_dit.swap(true, Ordering::SeqCst) {
             return;
         }
-        let texte = format!(
-            "Le fichier de ton compte est illisible : la progression n'y est plus enregistrée.\n\n{}\n\n\
-             Elle reste dans les fichiers de chaque série. Une copie saine du compte est dans sauvegardes-auto.",
-            f.display()
-        );
+        let texte = if passagere(e) {
+            format!(
+                "Le fichier de ton compte reste bloqué (un autre programme le tient, ou il est en lecture seule) : \
+                 la dernière progression n'y est pas enregistrée.\n\n{}\n\nElle reste dans les fichiers de chaque série.",
+                f.display()
+            )
+        } else if e.kind() == io::ErrorKind::NotFound {
+            format!(
+                "Le fichier de ton compte n'existe plus (compte renommé ou supprimé ?) : la progression n'y est plus \
+                 enregistrée.\n\n{}\n\nElle reste dans les fichiers de chaque série. Marque un compte comme celui de \
+                 l'hôte dans comptes.html, puis relance Netflox.",
+                f.display()
+            )
+        } else {
+            format!(
+                "Le fichier de ton compte est illisible : la progression n'y est plus enregistrée.\n\n{}\n\n\
+                 Elle reste dans les fichiers de chaque série. Une copie saine du compte est dans sauvegardes-auto.",
+                f.display()
+            )
+        };
         thread::spawn(move || {
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
@@ -281,10 +392,21 @@ pub fn trouver(racine: &Path, demande: Option<&str>, retenu: Option<&str>) -> (O
                     dossier.display()
                 ))
                 .show();
+            return (None, None);
         }
-        return (None, None);
+        // le compte retenu n'existe plus (renomme depuis comptes.html): celui
+        // marque « hote », et son nouveau pseudo est retenu a sa place
     }
-    let mut noms: Vec<PathBuf> = fs::read_dir(&dossier)
+    match compte_hote(&dossier) {
+        Some((f, pseudo)) => (Some(f), Some(pseudo)),
+        None => (None, None),
+    }
+}
+
+/// Le compte declare comme celui de l'hote — le dernier mis a jour s'il y en
+/// a plusieurs: son fichier et son pseudo.
+fn compte_hote(dossier: &Path) -> Option<(PathBuf, String)> {
+    let mut noms: Vec<PathBuf> = fs::read_dir(dossier)
         .map(|it| it.filter_map(|e| e.ok().map(|e| e.path())).collect())
         .unwrap_or_default();
     noms.retain(|p| {
@@ -302,8 +424,5 @@ pub fn trouver(racine: &Path, demande: Option<&str>, retenu: Option<&str>) -> (O
             meilleur = Some((f.clone(), pseudo.to_string(), maj));
         }
     }
-    match meilleur {
-        Some((f, pseudo, _)) => (Some(f), Some(pseudo)),
-        None => (None, None),
-    }
+    meilleur.map(|(f, pseudo, _)| (f, pseudo))
 }

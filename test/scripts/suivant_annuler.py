@@ -14,7 +14,7 @@ def verifie(nom, cond, detail=""):
 
 T = tempfile.mkdtemp(prefix="netflox-suivant-")
 shutil.copy(os.path.join(partager.RACINE, "index.html"), T)
-for d in ("js", "icones"):
+for d in ("js", "css", "icones"):
     shutil.copytree(os.path.join(partager.RACINE, d), os.path.join(T, d))
 S1 = os.path.join(T, "videos", "serie-test", "saison1"); os.makedirs(S1)
 for n in (1, 2):   # plus de 2 minutes: la carte n'est proposee qu'au-dela

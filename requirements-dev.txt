@@ -1,0 +1,5 @@
+# Pour les tests (test/scripts/*.py) : le partage, plus Playwright.
+# Les tests pilotent Google Chrome (channel="chrome") : il doit etre installe.
+# Node (outils/tests-algo-edits.js) et ffmpeg sont aussi demandes.
+-r requirements.txt
+playwright==1.58.0

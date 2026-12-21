@@ -23,7 +23,7 @@ shutil.rmtree(SITE, ignore_errors=True)
 os.makedirs(os.path.join(SITE, "fixtures"))
 for nom in ("index.html", "annoter-edits.html", "manifest.webmanifest", "sw.js"):
     shutil.copy(os.path.join(RACINE, nom), SITE)
-shutil.copytree(os.path.join(RACINE, "js"), os.path.join(SITE, "js"))
+shutil.copytree(os.path.join(RACINE, "js"), os.path.join(SITE, "js")); shutil.copytree(os.path.join(RACINE, "css"), os.path.join(SITE, "css"))
 edits_dn = os.path.join(RACINE, "videos", "death-note-720p-vostfr", "edits")
 petits = sorted((os.path.getsize(os.path.join(edits_dn, n)), n) for n in os.listdir(edits_dn) if n.endswith(".mov"))[:4]
 for i, (_, n) in enumerate(petits, 1):
@@ -153,8 +153,11 @@ with sync_playwright() as p:
         pg.evaluate("(n) => store.set('pg.serie-test/saison1/serie-test_' + n + '.mp4', { t:1400, d:1400, done:true, at:Date.now() })", n)
     r = fil("serie-test", None)
     verifie("serie finie: l'edit non annote arrive aussi", len(r["liste"]) == 3 and r["bouton"] == "Sans spoiler", r)
-    # tout masque: le fil s'ouvre quand meme, avec le bouton
-    pg.evaluate("""() => { for (let n = 1; n <= 4; n++) store.del('pg.serie-test/saison1/serie-test_' + n + '.mp4');
+    # tout masque: le fil s'ouvre quand meme, avec le bouton. Les edits deja vus
+    # quand ils etaient permis ne se recachent plus jamais (vus a 2): on repart
+    # d'un spectateur neuf, sans edit vu.
+    pg.evaluate("""() => { store.del('edvus'); edVusCache = null;
+                           for (let n = 1; n <= 4; n++) store.del('pg.serie-test/saison1/serie-test_' + n + '.mp4');
                            const s = store.get('spoils', {}); for (const k in s) if (s[k] === 'aucun') s[k] = 'saison1/serie-test_3.mp4';
                            store.set('spoils', s); }""")
     r = fil("serie-test", "10-fil-tout-masque")

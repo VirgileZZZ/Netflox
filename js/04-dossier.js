@@ -102,7 +102,7 @@ async function crawlHttp(base, budget){
       try { name = decodeURIComponent(href.replace(/\/+$/,'')); } catch(e){ name = href.replace(/\/+$/,''); }
       if (!name || name === '.') continue;
       if (href.endsWith('/')){
-        if (shouldSkipDir(name)) continue;
+        if (shouldSkipDir(name, depth)) continue;
         await rec(full, parts.concat(name), depth + 1);
       } else if (fichierUtile(parts.concat(name))){
         files.push({ path: parts.concat(name), size: 0, lastModified: 0, ref: { kind:'url', url: full } });
@@ -113,6 +113,8 @@ async function crawlHttp(base, budget){
   return files;
 }
 async function fillMeta(files){
+  // les images (pages de scans par milliers) ne sont pas ouvertes, comme au scan local
+  files = files.filter(f => kindOf(f.path[f.path.length - 1]) !== 'image');
   let i = 0;
   const worker = async () => {
     while (i < files.length){
@@ -133,12 +135,56 @@ async function fillMeta(files){
    des minutes. Le script de partage dépose un index tout prêt à la racine: on
    le lit d'un trait quand il est là, et on explore comme avant sinon. */
 const MANIFEST = 'bibliotheque-index.json';
+
+/* ----------------------------------------------- hors ligne: le socle --
+   Ce que 22-hors-ligne.js a telecharge dans le stockage prive du navigateur
+   (OPFS), et la liste qui le decrit (« hl » dans localStorage, propre a cet
+   appareil): { fichiers: {rel: {nom, taille, date, fini, genre, ep, serie}},
+   episodes: {rel: {at, serie, taille}}, fiches: {serie: fiche de l'index} }.
+   Ici parce que l'index de secours se construit des le demarrage. */
+const HL_DOSSIER = 'netflox-hors-ligne';
+const HL_CACHE = { v: null };
+function hlListe(){
+  if (HL_CACHE.v) return HL_CACHE.v;
+  const v = store.get('hl', null);
+  const l = v && typeof v === 'object' && v.fichiers && typeof v.fichiers === 'object' ? v : { fichiers: {}, episodes: {}, fiches: {} };
+  l.episodes = l.episodes && typeof l.episodes === 'object' ? l.episodes : {};
+  l.fiches = l.fiches && typeof l.fiches === 'object' ? l.fiches : {};
+  return (HL_CACHE.v = l);
+}
+function hlEstLa(rel){ const f = hlListe().fichiers[rel]; return !!(f && f.fini && hlListe().episodes[rel]); }
+function hlDossier(){
+  return navigator.storage.getDirectory().then(r => r.getDirectoryHandle(HL_DOSSIER, { create: true }));
+}
+/** Le fichier telecharge, ou null s'il a disparu (stockage vide par le navigateur). */
+async function hlFichier(nom){
+  try { return await (await (await hlDossier()).getFileHandle(nom)).getFile(); }
+  catch(e){ return null; }
+}
+/** Sans reseau: un index fait des seuls telechargements. null s'il n'y en a pas. */
+function manifesteHorsLigne(){
+  if (!window.isSecureContext || !navigator.storage || !navigator.storage.getDirectory) return null;
+  const l = hlListe(), files = [];
+  for (const [rel, f] of Object.entries(l.fichiers)){
+    if (!f || !f.fini || typeof f.nom !== 'string') continue;
+    const parts = rel.split('/').filter(Boolean);
+    if (!parts.length || !fichierUtile(parts)) continue;
+    files.push({ path: parts, size: f.taille || 0, lastModified: f.date || 0, ref: { kind: 'opfs', nom: f.nom } });
+  }
+  if (!files.some(f => kindOf(f.path[f.path.length - 1]) === 'video')) return null;
+  S.horsLigne = true;
+  return { base: 'videos/', files, fiches: l.fiches, partage: true };
+}
+
 async function loadManifest(){
   let res;
   // no-cache, pas no-store: le navigateur garde l'index et demande au serveur
   // s'il a change — un « non » de quelques octets plutot qu'un Mo par le tunnel
-  try { res = await fetch(MANIFEST, { cache:'no-cache' }); } catch(e){ return null; }
-  if (!res || !res.ok) return null;
+  try { res = await fetch(MANIFEST, { cache:'no-cache' }); } catch(e){ return manifesteHorsLigne(); }
+  // un partage protege par un code: l'accueil le demandera
+  if (res && res.status === 401){ S.codeDemande = true; return null; }
+  // le tunnel coupe repond 502/530: comme sans reseau, les telechargements
+  if (!res || !res.ok) return res && res.status >= 500 ? manifesteHorsLigne() : null;
   let data;
   try { data = await res.json(); } catch(e){ return null; }
   if (!data || !Array.isArray(data.files)) return null;
@@ -163,7 +209,9 @@ async function loadManifest(){
     });
   }
   const fiches = (data.fiches && typeof data.fiches === 'object') ? data.fiches : null;
-  return files.length ? { base, files, fiches, partage: !!data.partage } : null;
+  // un index valide mais vide n'est pas un index absent: le message n'est pas le meme
+  if (!files.length){ S.indexVide = true; return null; }
+  return { base, files, fiches, partage: !!data.partage };
 }
 
 async function autoDetect(){
@@ -175,9 +223,10 @@ async function autoDetect(){
     S.mode = 'http';
     S.rootName = man.base.replace(/\/$/,'') || 'ici';
     S.pendingFiles = man.files;
+    S.fichesIndex = man.fiches || null;          // la fiche d'une serie part avec ses telechargements
     if (man.partage) adopterFiches(man.fiches);
     await scan();
-    return true;
+    return S.animes.length > 0;
   }
   for (const dir of AUTO_DIRS){
     const files = await crawlHttp(dir, CRAWL_BUDGET);
@@ -188,7 +237,7 @@ async function autoDetect(){
     S.rootName = dir === './' ? (location.pathname.split('/').filter(Boolean).slice(-1)[0] || 'ici') : dir.replace(/\/$/,'');
     S.pendingFiles = files;
     await scan();
-    return true;
+    return S.animes.length > 0;
   }
   bar(0);
   return false;
@@ -205,6 +254,8 @@ async function pickFolder(){
       return;
     } catch(e){
       if (e && e.name === 'AbortError') return;
+      // un double clic: une fenetre de choix est deja ouverte, pas la peine d'en ouvrir une autre
+      if (e && e.name === 'NotAllowedError') return;
       console.warn('showDirectoryPicker indisponible, bascule sur le sélecteur classique', e);
     }
   }
@@ -221,7 +272,13 @@ async function restoreFolder(){
     if (perm !== 'granted') { showResume(handle); return true; }
     S.dirHandle = handle; S.mode = 'fs'; S.rootName = handle.name;
     await scan();
-    return true;
+    if (S.dernierScan === 'introuvable'){
+      // la poignee ne mene plus nulle part: on l'oublie, et l'accueil explique quoi faire
+      try { await idb.del('dir'); } catch(e){}
+      S.dossierPerdu = handle.name;
+      return false;
+    }
+    return S.dernierScan === 'ok';
   } catch(e){ return false; }
 }
 

@@ -23,7 +23,7 @@ Ce qui est verifie:
   - fermer la fenetre en pleine lecture ecrit la position dans la fiche;
   - la reprise: l'ancienne app (Electron) passe avant Opera, sur des profils
     fabriques par un vrai Chrome;
-  - le compte de l'hote (un faux « Virgile ») est celui de l'app: ce qu'il
+  - le compte de l'hote (un faux « hote-test ») est celui de l'app: ce qu'il
     sait arrive dans la page, ce qu'on regarde y repart, ce que le telephone
     y pose en cours de route revient, et le serveur de partage le relit;
   - la fusion du compte en Rust donne la meme chose que partager.py.
@@ -52,7 +52,7 @@ RACINE, DONNEES = os.path.join(T, "racine"), os.path.join(T, "donnees")
 os.makedirs(RACINE)
 for nom in ("index.html", "annoter-edits.html", "manifest.webmanifest", "sw.js"):
     shutil.copy(os.path.join(PROJET, nom), RACINE)
-for nom in ("js", "icones"):
+for nom in ("js", "css", "icones"):
     shutil.copytree(os.path.join(PROJET, nom), os.path.join(RACINE, nom))
 # a cote de index.html, comme F:/SERIES/videos: la page y lit les videos par leur adresse
 LIB = os.path.join(RACINE, "videos", "serie-test")
@@ -72,11 +72,11 @@ ff("-f", "lavfi", "-i", "color=c=purple:size=300x450", "-frames:v", "1", os.path
 # passe et des sessions que l'app ne doit jamais toucher.
 sys.path.insert(0, os.path.join(PROJET, "outils"))
 import partager
-COMPTE = os.path.join(RACINE, "comptes", partager._id_compte("Virgile") + ".json")
+COMPTE = os.path.join(RACINE, "comptes", partager._id_compte("hote-test") + ".json")
 os.makedirs(os.path.dirname(COMPTE))
 maintenant = int(time.time() * 1000)
 EP1, EP2, EP3 = ("pg.serie-test/saison1/serie-test_%d.mp4" % n for n in (1, 2, 3))
-json.dump({"pseudo": "Virgile", "sel": "00ff", "hash": "empreinte-a-garder", "cree": 1, "maj": 1, "hote": True,
+json.dump({"pseudo": "hote-test", "sel": "00ff", "hash": "empreinte-a-garder", "cree": 1, "maj": 1, "hote": True,
            "sessions": {"jeton-du-telephone": 123},
            "donnees": {EP3: {"t": 25, "d": 30, "done": False, "at": maintenant - 3600000}, "sublang": "fr"}},
           open(COMPTE, "w", encoding="utf-8"), indent=2)
@@ -122,9 +122,16 @@ def page(p):
             pass
         time.sleep(0.25)
     raise RuntimeError("la page ne vient pas")
+def fenetre():
+    """Le HWND de l'app (fenetre.hwnd: « hwnd pid »)."""
+    return int(open(os.path.join(DONNEES, "fenetre.hwnd")).read().split()[0])
+def rectangle():
+    import ctypes.wintypes as wt
+    r = wt.RECT(); ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(fenetre()), ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
 def fermer(proc):
     """Comme un clic sur la croix: WM_CLOSE a la fenetre de l'app, sans prendre le clavier."""
-    hwnd = int(open(os.path.join(DONNEES, "fenetre.hwnd")).read())
+    hwnd = fenetre()
     ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, 0, 0)
     try: proc.wait(15)
     except subprocess.TimeoutExpired: proc.kill(); return False
@@ -167,6 +174,9 @@ try:
       proc = lancer()
       b, pg = page(p)
       verifie("la page du projet, en file://", pg.url.startswith("file:///") and pg.url.endswith("/index.html"), pg.url)
+      rc = rectangle()
+      verifie("la fenetre d'essai est hors de l'ecran", rc[0] < -10000 and rc[1] < -10000, rc)
+      verifie("fenetre.hwnd donne aussi le processus", open(os.path.join(DONNEES, "fenetre.hwnd")).read().split()[1] == str(proc.pid))
       pg.evaluate(FAUX_ROUVRIR)
       try:
           pg.wait_for_function("() => window.__geste !== undefined", timeout=8000)
@@ -181,10 +191,10 @@ try:
       verifie("reprise notee, une seule fois", (etat.get("reprise") or {}).get("cles") == 2 and (etat.get("reprise") or {}).get("de") == "Netflox (Electron)", etat.get("reprise"))
       verifie("l'accueil demande le dossier", pg.evaluate("() => !document.getElementById('welcome').hidden"))
       cp = pg.evaluate("() => ({ appli: COMPTE.appli, pseudo: COMPTE.pseudo, ep3: store.get('" + EP3 + "', null), bouton: !document.getElementById('btnCompte').hidden })")
-      verifie("le compte de l'app: Virgile, trouve tout seul", cp["appli"] and cp["pseudo"] == "Virgile", cp)
+      verifie("le compte de l'app: hote-test, trouve tout seul", cp["appli"] and cp["pseudo"] == "hote-test", cp)
       verifie("sa progression arrive dans l'app", (cp["ep3"] or {}).get("t") == 25)
       verifie("son bouton est la", cp["bouton"])
-      verifie("retenu par son pseudo", json.load(open(os.path.join(DONNEES, "netflox.json"), encoding="utf-8")).get("compte") == "Virgile")
+      verifie("retenu par son pseudo", json.load(open(os.path.join(DONNEES, "netflox.json"), encoding="utf-8")).get("compte") == "hote-test")
       pg.wait_for_timeout(800)
       c = compte()
       verifie("ce que l'app savait (reprise) rejoint le compte", c["donnees"].get("vol") == 0.77, c["donnees"].get("vol"))
@@ -194,6 +204,8 @@ try:
       verifie("copie dans le dossier d'essai", pg.evaluate(COPIER_OPFS) == 9)
       b.close()
       verifie("fermeture propre", fermer(proc))
+      journal = open(os.path.join(DONNEES, "netflox.log"), encoding="utf-8").read() if os.path.exists(os.path.join(DONNEES, "netflox.log")) else ""
+      verifie("netflox.log: version, WebView2, compte", "demarre (WebView2" in journal and "compte" in journal and "Reprise : 2 cles" in journal, journal[-300:])
 
       # 2. lancement suivant: le dossier revient tout seul, en lecture-ecriture
       proc = lancer()
@@ -256,7 +268,7 @@ try:
       pos = ((fiche.get("progression") or {}).get("videos") or {}).get("saison1/serie-test_2.mp4") or {}
       verifie("position ecrite dans bibliotheque.json", 22 <= (pos.get("t") or 0) <= 30, pos)
       c = compte()
-      verifie("position ecrite dans le compte Virgile", 22 <= ((c["donnees"].get(EP2) or {}).get("t") or 0) <= 30, c["donnees"].get(EP2))
+      verifie("position ecrite dans le compte hote-test", 22 <= ((c["donnees"].get(EP2) or {}).get("t") or 0) <= 30, c["donnees"].get(EP2))
       verifie("le reste du compte garde", (c["donnees"].get(EP3) or {}).get("t") == 25 and c["donnees"].get("sublang") == "fr")
       resume = partager._resume_compte(os.path.basename(COMPTE)[:-5], c)
       verifie("comptes.html le voit (2 en cours)", resume["enCours"] == 2, resume)
@@ -276,6 +288,44 @@ try:
       moteur = [l for l in lignes if DONNEES.lower() in l.lower() and "--type=" not in l]
       drapeau = bool(moteur) and any("--enable-features=" in a and "NvidiaVpSuperResolution" in a for a in moteur[0].split())
       verifie("drapeau RTX VSR", drapeau, "" if drapeau else (moteur[0][:400] if moteur else "moteur introuvable"))
+
+      # 6b. les garde-fous (revue securite 01.14 a 01.19)
+      code = pg.evaluate("() => fetch('http://netflox.localhost/compte/lire?siChange=0').then(r => r.status, () => 'refus')")
+      verifie("le pont vers l'app refuse qui n'a pas le jeton", code in (403, 'refus'), code)
+      verifie("la page, elle, lit toujours son compte", (pg.evaluate("() => window.netfloxApp.compte.lire(false)") or {}).get("pseudo") == "hote-test")
+      ouvert = pg.evaluate("() => { const w = window.open('videos/serie-test/piege.html', '_blank'); return w === null || w === undefined; }")
+      verifie("une page web de la bibliotheque ne s'ouvre jamais a part", ouvert)
+      avant = pg.url
+      pg.evaluate("() => { location.href = 'file:///C:/Windows/win.ini'; }"); pg.wait_for_timeout(800)
+      verifie("la fenetre ne va pas vers un autre fichier du disque", pg.url == avant, pg.url)
+      lignes = subprocess.run(["powershell", "-NoProfile", "-Command",
+          "Get-CimInstance Win32_Process -Filter \"Name = 'msedgewebview2.exe'\" | ForEach-Object { $_.CommandLine }"],
+          capture_output=True, text=True).stdout.splitlines()
+      moteur = [l for l in lignes if DONNEES.lower() in l.lower() and "--type=" not in l]
+      verifie("SmartScreen reste allume", bool(moteur) and "msSmartScreenProtection" not in moteur[0], moteur[0][:300] if moteur else "")
+
+      # 6c. le compte renomme depuis comptes.html pendant que l'app tourne:
+      # elle retrouve le compte de l'hote au lieu de le dire illisible
+      c = compte()
+      NOUVEAU = os.path.join(RACINE, "comptes", partager._id_compte("hote-renomme") + ".json")
+      c["pseudo"] = "hote-renomme"
+      json.dump(c, open(NOUVEAU, "w", encoding="utf-8"), indent=2)
+      os.remove(COMPTE)
+      pg.evaluate("() => { store.set('" + EP3 + "', { t: 27, d: 30, at: Date.now() }); compteSauver(); }")
+      pg.wait_for_timeout(1500)
+      neuf = json.load(open(NOUVEAU, encoding="utf-8"))
+      verifie("compte renomme: l'app ecrit dans le nouveau fichier", (neuf["donnees"].get(EP3) or {}).get("t") == 27, neuf["donnees"].get(EP3))
+      verifie("et seulement ce qui a change (un envoi leger)", neuf["donnees"].get("sublang") == "fr" and neuf.get("hash") == "empreinte-a-garder")
+      verifie("ecrit compact (plus mis en forme)", "\n" not in open(NOUVEAU, encoding="utf-8").read().strip())
+      b.close()
+      fermer(proc)
+      # au lancement suivant, le pseudo retenu n'existe plus: celui de l'hote le remplace
+      proc = lancer()
+      b, pg = page(p)
+      pg.wait_for_function("() => typeof S !== 'undefined' && S.mode === 'fs'", timeout=15000)
+      pg.wait_for_timeout(500)
+      verifie("au lancement suivant, le nouveau pseudo est retenu",
+              json.load(open(os.path.join(DONNEES, "netflox.json"), encoding="utf-8")).get("compte") == "hote-renomme")
       b.close()
       fermer(proc)
 finally:
@@ -288,6 +338,8 @@ cas = [
     ({"edstats": {"X": likee}, "vol": 0.5, "pg.a/b.mp4": {"t": 1, "at": 5}}, {"edstats": {"X": vieille}, "pg.a/b.mp4": {"t": 2, "at": 4}}),
     ({"oubli.a": 10, "pg.a/b.mp4": {"t": 1, "at": 5}, "edvus": {"x": 1}}, {"oubli.a": 3, "sc.a|1": {"at": 20}, "edvus": {"y": 2}, "vol": None}),
     ({"edstats": {"X": {"n": 1, "j": 0, "jt": 2000}}}, {"edstats": {"X": dict(likee, jt=50)}, "rd.z/1": {"at": 0}}),
+    # edvus: un 2 (vu quand il etait permis) ne redescend pas a 1
+    ({"edvus": {"a": 2, "b": 1}}, {"edvus": {"a": 1, "c": 2}}),
 ]
 for i, (serveur, recu) in enumerate(cas):
     entree, sortie = os.path.join(T, "fusion-%d.json" % i), os.path.join(T, "fusion-%d.out.json" % i)

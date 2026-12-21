@@ -12,7 +12,7 @@ def verifie(nom, cond, detail=""):
     print(("  OK   " if cond else "  ECHEC") + " " + nom + ("  " + str(detail) if detail != "" else ""))
 T = tempfile.mkdtemp(prefix="netflox-coeurs-")
 shutil.copy(os.path.join(PROJET, "index.html"), T)
-for d in ("js", "icones"): shutil.copytree(os.path.join(PROJET, d), os.path.join(T, d))
+for d in ("js", "css", "icones"): shutil.copytree(os.path.join(PROJET, d), os.path.join(T, d))
 clip = os.path.join(T, "clip.mp4")
 subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x553366:size=360x640:rate=5:duration=3",
                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", clip], check=True)
@@ -38,6 +38,21 @@ with sync_playwright() as p:
         pg.evaluate("(k) => { for (const a of S.animes) marquerVu(a.episodes, true); S.view = 'anime'; S.animeKey = k; render(); }", A)
         pg.wait_for_timeout(400)
         ouvrir = lambda: (pg.locator("[data-edits='%s']:visible" % A).first.click(), pg.wait_for_timeout(700))
+        if mobile:
+            # l'hote change d'appareil: ses coups de coeur l'y suivent (ranges dans les fiches)
+            ouvrir()
+            verifie("autre appareil de l'hote: les 2 coups de coeur du PC sont la", pg.evaluate(PILL)["txt"] == "2", pg.evaluate(PILL))
+            pg.evaluate("() => closeEdits()")
+            # puis on repart d'un appareil neuf, sans coeur nulle part
+            for serie in (A, "serie-b-1080p-vostfr"):
+                f = os.path.join(T, "videos", serie, "bibliotheque.json")
+                if os.path.exists(f):
+                    d = json.load(open(f, encoding="utf-8")); d.pop("coeurs_edits", None)
+                    json.dump(d, open(f, "w", encoding="utf-8"))
+            pg.evaluate("() => { localStorage.removeItem('ad2.edstats'); edStatsCache = null; }")
+            pg.reload(); pg.wait_for_function("() => typeof S !== 'undefined' && S.animes.length", timeout=30000)
+            pg.evaluate("(k) => { for (const a of S.animes) marquerVu(a.episodes, true); S.view = 'anime'; S.animeKey = k; render(); }", A)
+            pg.wait_for_timeout(400)
         ouvrir()
         verifie("pas de coup de coeur: pastille cachee", pg.evaluate(PILL)["cache"])
         # 1. on quitte a l'edit 20, on revient: le fil repart du premier, rail en haut
@@ -109,10 +124,16 @@ def rust(a, r):
     finally:
         shutil.rmtree(d, ignore_errors=True)
 src_page = open(os.path.join(PROJET, "js", "16-compte.js"), encoding="utf-8").read()
+src_fil = open(os.path.join(PROJET, "js", "13-fil-edits.js"), encoding="utf-8").read()
 def extraire(src, nom):
-    i = src.index("function " + nom); j = src.index("\n}\n", i) + 3
+    i = src.index("function " + nom)
+    premiere = src[i:src.index("\n", i)]
+    if premiere.rstrip().endswith("}"):          # une fonction d'une ligne
+        return premiere + "\n"
+    j = src.index("\n}\n", i) + 3
     return src[i:j]
-js_page = extraire(src_page, "momentDuCoeur") + extraire(src_page, "fusionnerEdstats")
+# momentDuCoeur vit dans 13-fil-edits.js (l'ecriture du fil s'en sert aussi)
+js_page = extraire(src_fil, "momentDuCoeur") + extraire(src_page, "fusionnerEdstats")
 print("== fusion du compte (partager.py, l'app en Rust, js/16-compte.js)")
 for nom, ancien, recent, (j, n) in cas:
     rp = py(ancien, recent)

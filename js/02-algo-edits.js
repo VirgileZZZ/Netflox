@@ -114,10 +114,14 @@ const ED_LISSAGE_EDIT = 2;
 /* La nouveaute se depense a proportion de ce qui a ete reellement consomme,
  * au lieu de tomber d'un coup au premier coup d'oeil. x = t / C, soit le
  * nombre de visionnages complets equivalents; x0 est la quantite qui use la
- * moitie de l'avance. Comme t et n vieillissent, x vieillit aussi: un edit vu
- * une fois il y a trois mois redevient presque neuf. Un booleen ne savait pas
- * faire ca. */
+ * moitie de l'avance. Comme t et n vieillissent — au passage suivant
+ * (edDwellFin), et a la lecture (edVieilli, dans fileEdits) — x vieillit
+ * aussi: un edit vu une fois il y a trois mois redevient presque neuf, meme
+ * s'il n'a pas ete resservi depuis. Un booleen ne savait pas faire ca. */
 const ED_EXPO_DEMI = .5;
+/* Une impression (diapo restee devant sans que la video tourne, voir
+ * edImpression) use un quart de ce qu'use un visionnage complet. */
+const ED_PART_IMPRESSION = .25;
 /* Temps brut d'un passage, ecrete tres haut et surtout sans rapport avec
  * ED_ALPHA. C'est la seule donnee qui permettra un jour d'estimer alpha au
  * lieu de le postuler: regresser log(tb/n) sur log(d) donne la pente reelle du
@@ -155,7 +159,25 @@ function edExposition(s){
  * donne, et les compter dans l'attrait le ferait passer pour aime.
  */
 function edUsure(s){
-  return edExposition(s) + ((s && s.ko) || 0);
+  return edExposition(s) + ((s && s.ko) || 0) + ED_PART_IMPRESSION * ((s && s.im) || 0);
+}
+/**
+ * Les compteurs d'un edit, vieillis jusqu'a maintenant.
+ *
+ * edDwellFin fait vieillir un edit au moment ou il est rejoue. Un edit qui ne
+ * sort plus n'est jamais rejoue, donc ne vieillissait jamais: il gardait pour
+ * toujours sa nouveaute usee, et une partie du catalogue restait au fond du
+ * fil. Ici, la meme demi-vie s'applique a la lecture, depuis le dernier
+ * passage. Le coeur et la duree ne vieillissent pas.
+ */
+function edVieilli(s, maintenant){
+  if (!s || !(s.at > 0)) return s;
+  const g = Math.pow(.5, Math.max(0, maintenant - s.at) / 86400000 / ED_DEMI_VIE);
+  if (g > .999) return s;
+  return Object.assign({}, s, {
+    t: (s.t || 0) * g, tb: (s.tb || 0) * g, c: (s.c || 0) * g,
+    n: (s.n || 0) * g, ko: (s.ko || 0) * g, im: (s.im || 0) * g,
+  });
 }
 /**
  * L'attrait d'un edit, entre 0 et 1. Deux mesures pesees, pas moyennees.
@@ -264,11 +286,12 @@ const ED_PART_TEMPS = .6;
 const ED_PART_FIN = .4;
 
 /**
- * La note d'attrait d'un edit, entre 0 et 1.
+ * Ce que valent les edits d'une oeuvre, entre 0 et 1: la moyenne de leur
+ * attrait, pesee par le nombre de passages, lissee vers le neutre, puis
+ * tiree vers le haut par les likes.
  *
- * Ce qu'on ne sait pas vaut le neutre plutot que zero: un edit jamais servi
- * ne doit pas etre puni de n'avoir rien a dire. Le bruit est tire a chaque
- * appel, donc une fois par edit et par ouverture du fil.
+ * Ce qu'on ne sait pas vaut le neutre plutot que zero: une oeuvre dont aucun
+ * edit n'a servi ne doit pas etre punie de n'avoir rien a dire.
  */
 function edQualiteOeuvre(lot, stats){
   let somme = 0, poids = 0, likes = 0;
@@ -352,11 +375,15 @@ function edGammas(lots, stats, suivis){
  * au meme rang. La file entiere est servie, dans tous les cas.
  */
 function fileEdits(edits, vus, ctx, tirage){
-  const stats  = (ctx && ctx.stats) || {};
+  const brutes = (ctx && ctx.stats) || {};
   const suivis = (ctx && ctx.commences) || {};
   const r = tirage || Math.random;
   const n = edits.length;
-  if (!n) return { list: [], neufs: 0 };
+  if (!n) return { list: [] };
+  // les compteurs vieillis jusqu'a maintenant (edVieilli): ctx.maintenant pour les tests
+  const maintenant = (ctx && ctx.maintenant) || Date.now();
+  const stats = {};
+  for (const e of edits) if (brutes[e.rel]) stats[e.rel] = edVieilli(brutes[e.rel], maintenant);
 
   const lots = new Map();
   for (const e of edits){
@@ -390,8 +417,7 @@ function fileEdits(edits, vus, ctx, tirage){
   }
   places.sort((a, b) => a.cle - b.cle);
 
-  return { list: places.map(x => x.e),
-           neufs: edits.reduce((c, e) => c + (vus && vus[e.rel] ? 0 : 1), 0) };
+  return { list: places.map(x => x.e) };
 }
 
 /**

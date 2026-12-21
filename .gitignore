@@ -20,6 +20,7 @@ sauvegardes*/
 *.webm
 *.mov
 *.mkv
+# *.ts: les videos MPEG-TS (le projet n'a pas de TypeScript)
 *.ts
 *.m2ts
 *.avi
@@ -142,3 +143,6 @@ reviews/
 
 # --- Cache de l'outil de design (impeccable); sa config, elle, est versionnee ---
 .impeccable/hook.cache.json
+
+# --- Journal du partage (qui a fait quoi): prive, et refait chaque jour ---
+journaux/

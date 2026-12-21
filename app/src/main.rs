@@ -16,7 +16,13 @@
  *    parte: un onglet ferme pouvait couper l'ecriture en route;
  *  - le compte de l'hote est celui de l'app: sa progression et ses edits vus
  *    y arrivent, et ce qu'on regarde ici y repart — dans le meme
- *    comptes/<id>.json que le serveur de partage, avec les memes regles.
+ *    comptes/<id>.json que le serveur de partage, avec les memes regles;
+ *  - le partage d'un clic, sans fenetre console: la page montre le lien et
+ *    son QR code (appli.rs);
+ *  - les mises a jour depuis les releases GitHub, verifiees avant d'etre
+ *    posees, jamais sans un clic (maj.rs);
+ *  - l'installation pour l'utilisateur: menu Demarrer, desinstallation
+ *    depuis les Parametres de Windows (appli.rs).
  *
  * Options, surtout pour les essais:
  *   --racine <dossier>    le dossier qui contient index.html (sinon: trouve tout seul)
@@ -25,10 +31,18 @@
  *   --compte <pseudo>     un autre compte que celui de l'hote
  *   --essai               fenetre hors de l'ecran, sans prendre la main (tests)
  *   --remote-debugging-port=<port>   pour piloter la page (tests)
+ *   --desinstaller [--silencieux]    ce que lance « Desinstaller » dans Windows
+ * Et pour les essais seulement (avec --essai):
+ *   --essai-maj=<release.json>       une release lue sur le disque au lieu de GitHub
+ *   --essai-version=<x.y.z>          la version que l'app croit etre
+ *   --essai-partage=<script.py>      un faux partager.py
  */
 #![windows_subsystem = "windows"]
 
+mod appli;
 mod compte;
+mod journal;
+mod maj;
 mod reprise;
 
 use compte::{Compte, Objet};
@@ -41,24 +55,30 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tao::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
+use tao::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Fullscreen, Icon, Theme, Window, WindowBuilder};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2ContextMenuRequestedEventArgs, ICoreWebView2_11, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND,
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
 };
 use webview2_com::{
     take_pwstr, CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    ContextMenuRequestedEventHandler, WebMessageReceivedEventHandler,
+    ContextMenuRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    WebMessageReceivedEventHandler,
 };
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNORMAL};
+use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowThreadProcessId, IsIconic, IsWindow, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNORMAL,
+    WM_CLOSE,
+};
 use wry::http::{Request, Response};
 use wry::{
     NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebContext, WebView, WebViewBuilder,
@@ -122,7 +142,13 @@ impl Etat {
             }
             let mut tmp = self.chemin.as_os_str().to_owned();
             tmp.push(".tmp");
-            fs::write(&tmp, serde_json::to_string_pretty(&self.v).unwrap_or_default())?;
+            {
+                // pousse sur le disque avant d'etre mis en place: une coupure
+                // de courant ne laisse pas un netflox.json vide
+                let mut f = fs::File::create(&tmp)?;
+                std::io::Write::write_all(&mut f, serde_json::to_string_pretty(&self.v).unwrap_or_default().as_bytes())?;
+                f.sync_all()?;
+            }
             fs::rename(&tmp, &self.chemin)
         })();
     }
@@ -166,7 +192,7 @@ fn trouver_racine(argv: &[String], etat: &Etat) -> Option<PathBuf> {
 /// separateurs en trop, sont retires. Rend les noms gardes.
 const MENU_GARDE: &[&str] = &[
     "cut", "copy", "paste", "pasteAndMatchStyle", "selectAll", "undo", "redo", "emoji", "spellCheck",
-    "copyImage", "copyLinkLocation",
+    "copyImage", "copyLinkLocation", "copyImageLocation",
 ];
 unsafe fn reduire_menu(args: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows::core::Result<Vec<String>> {
     let items = args.MenuItems()?;
@@ -176,9 +202,10 @@ unsafe fn reduire_menu(args: &ICoreWebView2ContextMenuRequestedEventArgs) -> win
         let item = items.GetValueAtIndex(i)?;
         let mut nom = PWSTR::null();
         item.Name(&mut nom)?;
+        let nom = take_pwstr(nom);                // rendu dans tous les cas, separateurs compris
         let mut genre = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
         item.Kind(&mut genre)?;
-        if genre != COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR && !MENU_GARDE.contains(&take_pwstr(nom).as_str()) {
+        if genre != COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR && !MENU_GARDE.contains(&nom.as_str()) {
             items.RemoveValueAtIndex(i)?;
         }
     }
@@ -251,22 +278,62 @@ fn decoder_pourcent(s: &str) -> String {
 }
 
 /// Un fichier sous le dossier de Netflox (un document de la bibliotheque).
-fn sous_la_racine(url: &str, racine: &Path) -> bool {
-    let Some(reste) = url.get(..8).filter(|d| d.eq_ignore_ascii_case("file:///")).map(|_| &url[8..]) else {
-        return false;
-    };
+/// Le chemin sur le disque d'une adresse file:///, sans son #... ni son ?...
+fn chemin_local(url: &str) -> Option<PathBuf> {
+    let reste = url.get(..8).filter(|d| d.eq_ignore_ascii_case("file:///")).map(|_| &url[8..])?;
     let sans = reste.split(['#', '?']).next().unwrap_or("");
-    let p = normaliser(Path::new(&decoder_pourcent(sans).replace('/', "\\")));
+    Some(normaliser(Path::new(&decoder_pourcent(sans).replace('/', "\\"))))
+}
+
+fn sous_la_racine(url: &str, racine: &Path) -> bool {
+    let Some(p) = chemin_local(url) else { return false };
     let r = racine.to_string_lossy().to_lowercase();
     let r = r.trim_end_matches('\\');
     let p = p.to_string_lossy().to_lowercase();
     p.len() > r.len() + 1 && p.starts_with(r) && p.as_bytes()[r.len()] == b'\\'
 }
 
+/// L'adresse est-elle celle de la page du projet (index.html), a son #... ou
+/// son ?... pres? Seule elle a droit au compte, aux messages et au dossier.
+fn page_du_projet(url: &str, page: &Path) -> bool {
+    chemin_local(url).is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&page.to_string_lossy()))
+}
+
+/* Ce qu'un document de la bibliotheque peut etre, quand la page l'ouvre a
+   part: Windows le donne a son programme (lecteur PDF, liseuse, lecteur
+   video). Jamais une page web (.html, .svg) ni un programme: il tournerait
+   hors de tout garde-fou. */
+const A_PART: &[&str] = &["pdf", "epub", "cbz", "cbr", "cb7", "mobi", "azw3", "djvu", "txt", "md", "jpg", "jpeg",
+                          "png", "webp", "gif", "avif", "mp4", "mkv", "webm", "mov", "avi", "m4v", "mp3", "m4a", "flac",
+                          "ogg", "opus"];
+
+fn ouvrir_a_part(chemin: &Path) -> bool {
+    let ext = chemin.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !A_PART.contains(&ext.as_str()) || !chemin.is_file() {
+        return false;
+    }
+    let r = unsafe {
+        ShellExecuteW(None, w!("open"), &HSTRING::from(chemin.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+    };
+    if (r.0 as isize) <= 32 {
+        journal::ecrire(&format!("Document pas ouvert ({}) : {}", r.0 as isize, chemin.display()));
+    }
+    true
+}
+
+/// Un jeton par lancement, pour le pont vers l'app: seul le script pose dans
+/// index.html le connait. Pas besoin d'aleatoire cryptographique: il ne sert
+/// qu'a ecarter les autres pages de la meme fenetre.
+fn jeton_du_lancement() -> String {
+    let pile = 0u8;
+    compte::id_compte(&format!("{:?}|{}|{:p}", std::time::SystemTime::now(), std::process::id(), &pile))
+}
+
 /// Un lien vers le web (IMDb...) part dans le navigateur.
 fn ouvrir_dehors(url: &str) {
-    unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    if (r.0 as isize) <= 32 {
+        journal::ecrire(&format!("Lien pas ouvert ({}) : {url}", r.0 as isize));
     }
 }
 
@@ -304,10 +371,13 @@ fn iso_maintenant() -> String {
 const AVANT_LA_PAGE: &str = r#"(function () {
   'use strict';
   if (location.protocol !== 'file:') return;
-  var APP = 'http://netflox.localhost/';
+  if (window !== window.top) return;            // pas dans un cadre (un document ouvert dans la page)
+  // la page du projet seulement: une autre page locale n'a ni le compte ni le jeton
+  try { if (decodeURIComponent(location.pathname).toLowerCase() !== __PAGE__) return; } catch (e) { return; }
+  var APP = 'http://netflox.localhost/', JETON = __JETON__;
   function demander(chemin) {
     var x = new XMLHttpRequest();
-    x.open('GET', APP + chemin, false);
+    x.open('GET', APP + chemin + (chemin.indexOf('?') < 0 ? '?' : '&') + 'jeton=' + JETON, false);
     x.send(null);
     return x.status === 200 ? JSON.parse(x.responseText) : null;
   }
@@ -330,7 +400,16 @@ const AVANT_LA_PAGE: &str = r#"(function () {
     // part tout de suite a l'app, qui ecrit meme si la page s'en va
     sauver: function (donnees) { envoyer({ t: 'sauver', donnees: donnees }); }
   });
-  Object.defineProperty(window, 'netfloxApp', { value: Object.freeze({ compte: compte }), enumerable: false });
+  /* Le reste de l'app: etat() se lit d'un trait (partage, mises a jour,
+     installation); agir() part tout de suite, et la reponse revient plus
+     tard par l'evenement « netflox-app » de window. */
+  function etat() { try { return demander('app/etat'); } catch (e) { return null; } }
+  function agir(quoi, d) {
+    var m = { t: 'app', quoi: String(quoi) };
+    if (d) for (var k in d) if (k !== 't' && k !== 'quoi') m[k] = d[k];
+    envoyer(m);
+  }
+  Object.defineProperty(window, 'netfloxApp', { value: Object.freeze({ compte: compte, version: __VERSION__, etat: etat, agir: agir }), enumerable: false });
 
   /* Ce que la page fait en quittant (position de l'episode, fiches a ecrire,
      temps passe sur l'edit), lance a la main, puis le temps que le disque
@@ -343,12 +422,20 @@ const AVANT_LA_PAGE: &str = r#"(function () {
   var recharge = false;
   addEventListener('keydown', function (e) {
     var k = e.key || '', bas = k.toLowerCase();
-    if (k === 'F11') { e.preventDefault(); envoyer({ t: 'plein-ecran' }); }
+    // F11 pendant une video en plein ecran: on sort de la video (sinon la
+    // fenetre et la page ne savaient plus qui etait en plein ecran)
+    if (k === 'F11') { e.preventDefault(); if (document.fullscreenElement) document.exitFullscreen().catch(function () {}); else envoyer({ t: 'plein-ecran' }); }
+    // Alt + fleches: precedent et suivant, comme dans le navigateur
+    else if (e.altKey && (k === 'ArrowLeft' || k === 'ArrowRight') && !e.ctrlKey && !e.shiftKey) {
+      e.preventDefault(); if (k === 'ArrowLeft') history.back(); else history.forward();
+    }
     else if (k === 'F5' || (e.ctrlKey && bas === 'r')) {
       e.preventDefault();
       if (!recharge) { recharge = true; vider().then(function () { location.reload(); }); }
     }
     else if (k === 'F12' || (e.ctrlKey && e.shiftKey && bas === 'i')) { e.preventDefault(); envoyer({ t: 'outils' }); }
+    // Echap sort aussi du plein ecran de F11 (la page garde sa touche: rien n'est empeche)
+    else if (k === 'Escape' && !document.fullscreenElement) envoyer({ t: 'quitter-plein-ecran' });
   }, true);
   // les boutons « precedent » de la souris: le retour de la page, comme dans le navigateur
   addEventListener('mouseup', function (e) {
@@ -379,6 +466,13 @@ enum Evt {
     Rouvrir(u32),
     ImportFait(String, u64),
     FermerMaintenant,
+    MoteurArrete,
+    /// a dire a la page (evenement « netflox-app »)
+    AppDit(Value),
+    /// une verification des mises a jour a eu lieu (l'heure, en secondes)
+    MajVerifiee(u64),
+    /// la nouvelle version est posee: fermer, puis la lancer
+    Relancer(PathBuf),
 }
 
 enum Ecriture {
@@ -388,18 +482,23 @@ enum Ecriture {
 
 /// Ce que lit la page pendant qu'elle se charge (requetes synchrones).
 struct Partage {
+    jeton: String,
     compte: Arc<Compte>,
     reprise: Mutex<Option<reprise::Reprise>>,
     proxy: Mutex<EventLoopProxy<Evt>>,
+    app: Arc<appli::Appli>,
 }
 
-fn reponse(corps: String) -> Response<Cow<'static, [u8]>> {
-    Response::builder()
+fn reponse(corps: String, origine: &str) -> Response<Cow<'static, [u8]>> {
+    let mut r = Response::builder()
         .header("Content-Type", "application/json; charset=utf-8")
-        .header("Access-Control-Allow-Origin", "*")
-        .header("Cache-Control", "no-store")
-        .body(Cow::Owned(corps.into_bytes()))
-        .unwrap()
+        .header("Cache-Control", "no-store");
+    // une page locale (file://, que Chromium annonce « null » ou « file:// »)
+    // lit la reponse; une page du web, jamais
+    if origine == "null" || origine.starts_with("file:") {
+        r = r.header("Access-Control-Allow-Origin", origine);
+    }
+    r.body(Cow::Owned(corps.into_bytes())).unwrap()
 }
 
 fn servir(p: &Partage, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
@@ -408,8 +507,16 @@ fn servir(p: &Partage, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let param = |nom: &str| {
         requete.split('&').find_map(|kv| kv.strip_prefix(nom).and_then(|r| r.strip_prefix('='))).unwrap_or("")
     };
+    // sans le jeton du lancement (que seule index.html recoit), rien: une autre
+    // page de la fenetre ne lit pas le compte de l'hote
+    if param("jeton") != p.jeton || req.method() != "GET" {
+        return Response::builder().status(403).body(Cow::Borrowed(&b""[..])).unwrap();
+    }
+    let origine = req.headers().get("Origin").and_then(|v| v.to_str().ok()).unwrap_or("null").to_string();
+    let reponse = |corps: String| reponse(corps, &origine);
     match chemin {
         "compte/lire" => reponse(p.compte.lire(param("siChange") == "1")),
+        "app/etat" => reponse(p.app.etat().to_string()),
         "import" => {
             let r = p.reprise.lock().unwrap();
             reponse(match r.as_ref() {
@@ -437,16 +544,33 @@ fn verrou(donnees: &Path) -> bool {
     let empreinte = compte::id_compte(&donnees.to_string_lossy());
     let nom = HSTRING::from(format!("Local\\Netflox-{}", &empreinte[..16]));
     unsafe {
-        let _h = CreateMutexW(None, true, &nom);
-        GetLastError() != ERROR_ALREADY_EXISTS
+        // le handle n'est jamais ferme: le mutex vit autant que l'app (c'est le
+        // verrou). Personne n'a besoin d'en etre proprietaire.
+        let h = CreateMutexW(None, false, &nom);
+        let seule = GetLastError() != ERROR_ALREADY_EXISTS;
+        match h {
+            Ok(h) if !seule => {
+                // pas le notre: on le lache, sinon il survivrait a l'autre
+                // instance (une relance apres mise a jour l'attend)
+                let _ = CloseHandle(h);
+            }
+            h => std::mem::forget(h),
+        }
+        seule
     }
 }
 
 fn ramener_l_autre(donnees: &Path, argv: &[String]) {
-    if let Some(h) = fs::read_to_string(donnees.join("fenetre.hwnd")).ok().and_then(|s| s.trim().parse::<isize>().ok()) {
+    let lu = fs::read_to_string(donnees.join("fenetre.hwnd")).unwrap_or_default();
+    let mut morceaux = lu.split_whitespace();
+    let h = morceaux.next().and_then(|s| s.parse::<isize>().ok());
+    let pid = morceaux.next().and_then(|s| s.parse::<u32>().ok());
+    if let (Some(h), Some(pid)) = (h, pid) {
         let hwnd = HWND(h as *mut _);
         unsafe {
-            if IsWindow(Some(hwnd)).as_bool() {
+            let mut proprio = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut proprio));
+            if IsWindow(Some(hwnd)).as_bool() && proprio == pid {
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
@@ -506,13 +630,58 @@ fn main() {
 
     let donnees = match option("--donnees", &argv) {
         Some(d) => absolu(&d),
-        None => PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join("Netflox"),
+        None => {
+            // %APPDATA% absent ou relatif (lance par un autre programme): le
+            // dossier du profil Windows, jamais le dossier courant
+            let appdata = env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute())
+                .or_else(|| env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("AppData").join("Roaming")))
+                .filter(|p| p.is_absolute());
+            let Some(appdata) = appdata else {
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("Netflox")
+                    .set_description("Le dossier de ton profil Windows (%APPDATA%) est introuvable : Netflox ne sait pas où ranger ses données.")
+                    .show();
+                return;
+            };
+            appdata.join("Netflox")
+        }
     };
     let _ = fs::create_dir_all(&donnees);
-    if !verrou(&donnees) {
+    let essai = argv.iter().any(|a| a == "--essai");
+    if argv.iter().any(|a| a == "--desinstaller") {
+        return desinstaller(&donnees, &argv, essai);
+    }
+    // relancee apres une mise a jour: l'ancienne finit de se fermer
+    let apres_maj = argv.iter().any(|a| a == "--apres-maj");
+    let mut seule = verrou(&donnees);
+    for _ in 0..if apres_maj { 60 } else { 0 } {
+        if seule {
+            break;
+        }
+        thread::sleep(Duration::from_millis(250));
+        seule = verrou(&donnees);
+    }
+    if !seule {
         return ramener_l_autre(&donnees, &argv);
     }
-    let essai = argv.iter().any(|a| a == "--essai");
+    journal::ouvrir(&donnees);
+    // un identifiant d'appli: la fenetre et un raccourci epingle se regroupent
+    // dans la barre des taches, ou que soit l'exe
+    if !essai {
+        let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(w!("VirgileZZZ.Netflox")) };
+    }
+
+    // WebView2 absent ou en panne: l'app disparaissait sans un mot
+    let moteur = match wry::webview_version() {
+        Ok(v) => v,
+        Err(e) => {
+            journal::ecrire(&format!("WebView2 introuvable : {e}"));
+            moteur_absent(&e.to_string());
+            return;
+        }
+    };
+    journal::ecrire(&format!("Netflox {} demarre (WebView2 {moteur})", env!("CARGO_PKG_VERSION")));
 
     let mut etat = Etat::lire(donnees.join("netflox.json"));
     let Some(racine) = trouver_racine(&argv, &etat) else {
@@ -531,7 +700,31 @@ fn main() {
 
     // l'ancienne app notait « importFait »: la sienne ne compte pas, son
     // stockage a elle n'arrive pas dans celui-ci sans cette reprise
-    let a_importer = reprise::preparer(etat.v.contains_key("reprise"), argv.iter().any(|a| a == "--sans-import"));
+    let deja_repris = etat.v.contains_key("reprise");
+    let sans_import = argv.iter().any(|a| a == "--sans-import");
+    if !deja_repris && !sans_import {
+        // si la lecture d'un profil plante, la note reste: le lancement
+        // suivant saute la reprise au lieu de replanter
+        etat.v.insert("reprise".into(), json!({ "en_cours": true, "le": iso_maintenant() }));
+        etat.ecrire();
+    }
+    let a_importer = reprise::preparer(deja_repris, sans_import);
+    if !deja_repris && !sans_import {
+        match &a_importer {
+            // lue sans encombre: la page la posera, et import-fait la notera
+            Some(r) => {
+                journal::ecrire(&format!("Reprise : {} cles depuis {}", r.cles.len(), r.de));
+                etat.v.shift_remove("reprise");
+            }
+            // rien a reprendre: c'est note, on ne cherche plus a chaque lancement
+            None => {
+                etat.v.insert("reprise".into(), json!({ "de": null, "cles": 0, "le": iso_maintenant() }));
+            }
+        }
+        etat.ecrire();
+    } else if etat.v.get("reprise").and_then(|r| r.get("en_cours")).is_some() {
+        journal::ecrire("Reprise sautee : la precedente s'est arretee en route");
+    }
 
     let demande = option("--compte", &argv);
     let (fichier, retenir) = compte::trouver(&racine, demande.as_deref(), etat.texte("compte").as_deref());
@@ -539,7 +732,34 @@ fn main() {
         etat.v.insert("compte".into(), Value::from(pseudo));
         etat.ecrire();
     }
-    let compte = Arc::new(Compte::new(fichier));
+    journal::ecrire(&format!("Racine {} ; compte {}", racine.display(),
+        fichier.as_ref().map(|f| f.display().to_string()).unwrap_or_else(|| "aucun".into())));
+    let compte = Arc::new(Compte::new(fichier, &racine));
+
+    // partage, mises a jour, installation (appli.rs, maj.rs)
+    let exe = env::current_exe().unwrap_or_default();
+    let version = option("--essai-version", &argv).filter(|_| essai).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    if !maj::depuis_les_sources(&exe) {
+        maj::nettoyer(&exe);
+    }
+    appli::rafraichir_version(&exe, &version, essai);
+    let script = option("--essai-partage", &argv).filter(|_| essai).map(|s| absolu(&s))
+        .unwrap_or_else(|| racine.join("outils").join("partager.py"));
+    let reglage_maj = etat.v.get("maj").and_then(Value::as_object).cloned().unwrap_or_default();
+    let app = Arc::new(appli::Appli {
+        exe: exe.clone(),
+        essai,
+        version: version.clone(),
+        partage: appli::Partage::new(&racine, script),
+        maj: Mutex::new(appli::EtatMaj {
+            auto: reglage_maj.get("auto").and_then(Value::as_bool).unwrap_or(true),
+            verifie_le: reglage_maj.get("verifie_le").and_then(Value::as_u64).unwrap_or(0),
+            offre: None,
+            en_cours: None,
+            erreur: None,
+        }),
+        essai_maj: option("--essai-maj", &argv).filter(|_| essai).map(|s| absolu(&s)),
+    });
 
     // les ecritures du compte, dans l'ordre, sans bloquer la fenetre
     let (ecrire, file) = mpsc::channel::<Ecriture>();
@@ -564,6 +784,14 @@ fn main() {
     let bornes = etat.v.get("fenetre").and_then(Value::as_object).cloned().unwrap_or_default();
     let nb = |k: &str| bornes.get(k).and_then(Value::as_f64);
     let maximise = bornes.get("maximise").and_then(Value::as_bool).unwrap_or(false);
+    // une place retenue sur un ecran debranche depuis: la fenetre ne s'ouvre plus dans le vide
+    let sur_un_ecran = |x: f64, y: f64| {
+        event_loop.available_monitors().any(|m| {
+            let e = m.scale_factor();
+            let (p, t) = (m.position().to_logical::<f64>(e), m.size().to_logical::<f64>(e));
+            x + 80.0 >= p.x && x + 80.0 <= p.x + t.width && y + 16.0 >= p.y && y + 16.0 <= p.y + t.height
+        })
+    };
     let icone = |cote: u32| Icon::from_resource(1, Some(PhysicalSize::new(cote, cote))).ok();
     let mut wb = WindowBuilder::new()
         .with_title("Netflox")
@@ -573,28 +801,51 @@ fn main() {
         .with_background_color((8, 8, 12, 255))
         .with_window_icon(icone(32))
         .with_taskbar_icon(icone(256))
-        .with_visible(essai);
+        // tout de suite, sur son fond sombre: plus rien a l'ecran pendant tout le demarrage
+        .with_maximized(maximise && !essai)
+        // en essai: creee cachee, montree une fois hors de l'ecran (plus bas)
+        .with_visible(!essai);
     if essai {
-        // les essais tournent pendant qu'on travaille: hors de l'ecran, sans
-        // prendre le clavier ni s'afficher dans la barre des taches
-        wb = wb.with_position(LogicalPosition::new(-30000.0, -30000.0)).with_focused(false).with_skip_taskbar(true);
+        // les essais tournent pendant qu'on travaille: sans prendre le clavier
+        // ni s'afficher dans la barre des taches
+        wb = wb.with_focused(false).with_skip_taskbar(true);
     } else if let (Some(x), Some(y)) = (nb("x"), nb("y")) {
-        wb = wb.with_position(LogicalPosition::new(x, y));
+        if sur_un_ecran(x, y) {
+            wb = wb.with_position(LogicalPosition::new(x, y));
+        }
     }
-    let window: Window = wb.build(&event_loop).expect("fenetre");
-    let _ = fs::write(donnees.join("fenetre.hwnd"), window.hwnd().to_string());
+    let window: Window = match wb.build(&event_loop) {
+        Ok(w) => w,
+        Err(e) => {
+            journal::ecrire(&format!("Fenetre impossible : {e}"));
+            return;
+        }
+    };
+    if essai {
+        // tao remplace une position de depart hors des ecrans par celle de
+        // Windows (sur l'ecran); SetWindowPos, lui, la garde. Montree ensuite
+        // seulement: WebView2 ne dessine pas dans une fenetre cachee.
+        window.set_outer_position(PhysicalPosition::new(-32000, -32000));
+        window.set_visible(true);
+    }
+    // la fenetre et son processus: une seconde instance verifie que c'est bien la sienne
+    let _ = fs::write(donnees.join("fenetre.hwnd"), format!("{} {}", window.hwnd(), std::process::id()));
 
     /* ----------------------------------------------------------- la page -- */
+    let jeton = jeton_du_lancement();
     let partage = Arc::new(Partage {
+        jeton: jeton.clone(),
         compte: compte.clone(),
         reprise: Mutex::new(a_importer),
         proxy: Mutex::new(proxy.clone()),
+        app: app.clone(),
     });
     let mut contexte = WebContext::new(Some(donnees.join("WebView2")));
     // RTX Video Super Resolution: Chromium a le code, il faut le lui demander.
     // Le reste: ce que wry passe d'habitude, et l'episode suivant qui demarre seul.
+    // SmartScreen reste allume: la page n'en a pas besoin coupe
     let mut arguments = format!(
-        "--enable-features=NvidiaVpSuperResolution --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection{} \
+        "--enable-features=NvidiaVpSuperResolution --disable-features=msWebOOUI,msPdfOOUI{} \
          --autoplay-policy=no-user-gesture-required",
         if essai { ",CalculateNativeWinOcclusion" } else { "" }
     );
@@ -605,39 +856,58 @@ fn main() {
     if essai {
         arguments.push_str(" --allow-file-access-from-files");
     }
-    for a in argv.iter().filter(|a| a.starts_with("--remote-debugging-port=")) {
+    // une porte de pilotage a distance: seulement pour les essais, jamais
+    // depuis un raccourci modifie
+    for a in argv.iter().filter(|a| {
+        essai && a.strip_prefix("--remote-debugging-port=").is_some_and(|p| !p.is_empty() && p.bytes().all(|o| o.is_ascii_digit()))
+    }) {
         arguments.push(' ');
         arguments.push_str(a);
     }
 
-    let accueil = url_fichier(&racine.join("index.html"));
+    let page_index = normaliser(&racine.join("index.html"));
+    let accueil = url_fichier(&page_index);
     let racine_fen = racine.clone();
+    let (page_nav, page_msg, page_perm) = (page_index.clone(), page_index.clone(), page_index.clone());
     let (p1, p2, p3, p4) = (proxy.clone(), proxy.clone(), proxy.clone(), partage.clone());
-    let webview: WebView = WebViewBuilder::new_with_web_context(&mut contexte)
+    let avant_la_page = AVANT_LA_PAGE
+        .replace("__PAGE__", &Value::from(format!("/{}", page_index.to_string_lossy().replace('\\', "/")).to_lowercase()).to_string())
+        .replace("__JETON__", &Value::from(jeton.clone()).to_string())
+        .replace("__VERSION__", &Value::from(env!("CARGO_PKG_VERSION")).to_string());
+    let webview = WebViewBuilder::new_with_web_context(&mut contexte)
         .with_url(&accueil)
         .with_background_color((8, 8, 12, 255))
         .with_devtools(true)
-        .with_initialization_script_for_main_only(AVANT_LA_PAGE, true)
+        .with_initialization_script_for_main_only(avant_la_page, true)
         .with_custom_protocol("netflox".into(), move |_, req| servir(&p4, &req))
+        /* La fenetre ne montre que la page du projet (et ce qu'elle fabrique:
+           blob:, about:blank). Un lien vers le web part dans le navigateur.
+           Le reste (un autre fichier du disque, un partage reseau, un
+           protocole d'application): rien. */
         .with_navigation_handler(move |url| {
             if est_web(&url) {
                 ouvrir_dehors(&url);
                 return false;
             }
-            true
+            let u = url.to_ascii_lowercase();
+            page_du_projet(&url, &page_nav) || u.starts_with("blob:file:") || u == "about:blank"
         })
-        /* Un document de la bibliotheque (un fichier sous le dossier de
-           Netflox, ou le blob que la page en a fait) s'ouvre dans sa fenetre.
-           Un lien vers le web part dans le navigateur. Le reste: rien. */
+        /* Jamais de fenetre surgissante: elle echapperait a tous ces
+           garde-fous. Un document de la bibliotheque part dans son programme
+           (Windows choisit), un lien vers le web dans le navigateur. */
         .with_new_window_req_handler(move |url, _| {
             if est_web(&url) {
                 ouvrir_dehors(&url);
-                NewWindowResponse::Deny
-            } else if sous_la_racine(&url, &racine_fen) || url.to_ascii_lowercase().starts_with("blob:file:") {
-                NewWindowResponse::Allow
+            } else if sous_la_racine(&url, &racine_fen) {
+                if let Some(p) = chemin_local(&url) {
+                    if !ouvrir_a_part(&p) {
+                        journal::ecrire(&format!("Fenetre refusee : {url}"));
+                    }
+                }
             } else {
-                NewWindowResponse::Deny
+                journal::ecrire(&format!("Fenetre refusee : {url}"));
             }
+            NewWindowResponse::Deny
         })
         .with_on_page_load_handler(move |ev, url| {
             if matches!(ev, PageLoadEvent::Finished) {
@@ -653,17 +923,29 @@ fn main() {
            nouveau se voie. Plein ecran, presse-papier en ecriture et ecran
            allume ne demandent rien a WebView2. */
         .with_permission_handler(|genre| match genre {
-            PermissionKind::FileSystemAccess | PermissionKind::Autoplay => PermissionResponse::Allow,
+            PermissionKind::Autoplay => PermissionResponse::Allow,
+            // le dossier: decide plus bas, la ou WebView2 donne l'adresse de la page
+            PermissionKind::FileSystemAccess => PermissionResponse::Default,
             autre => {
-                eprintln!("Permission refusee : {autre:?}");
+                journal::ecrire(&format!("Permission refusee : {autre:?}"));
                 PermissionResponse::Deny
             }
         })
         .with_additional_browser_args(arguments)
         .with_browser_accelerator_keys(false)
         .with_theme(wry::Theme::Dark)
-        .build(&window)
-        .expect("page");
+        // Ctrl + molette, Ctrl +/- : le zoom de la page, comme dans le navigateur
+        // (le lecteur de scans garde Ctrl + molette pour son propre zoom)
+        .with_hotkeys_zoom(true)
+        .build(&window);
+    let webview = match webview {
+        Ok(w) => w,
+        Err(e) => {
+            journal::ecrire(&format!("WebView2 n'a pas demarre : {e}"));
+            moteur_absent(&e.to_string());
+            return;
+        }
+    };
 
     let coeur = webview.webview();
     unsafe {
@@ -682,8 +964,8 @@ fn main() {
                 let mut texte = PWSTR::null();
                 if args.TryGetWebMessageAsString(&mut texte).is_ok() {
                     let texte = take_pwstr(texte);
-                    // seulement la page du projet
-                    if take_pwstr(source).to_ascii_lowercase().starts_with("file:") {
+                    // seulement la page du projet, et pas plus de 8 Mo (un compte entier en fait ~300 Ko)
+                    if page_du_projet(&take_pwstr(source), &page_msg) && texte.len() <= 8 * 1024 * 1024 {
                         let _ = p1.send_event(Evt::Message(texte));
                     }
                 }
@@ -719,6 +1001,48 @@ fn main() {
                 &mut jeton,
             );
         }
+        /* Le dossier en lecture-ecriture, sans question: seulement pour la page
+           du projet (rouvrir videos/ sans clic). Une autre page — un document
+           ouvert dans un cadre — ne l'obtient pas. */
+        let trace_perm = essai.then(|| donnees.join("permissions.txt"));
+        let _ = coeur.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut genre = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut genre)?;
+                if genre != COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE {
+                    return Ok(());
+                }
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let uri = take_pwstr(uri);
+                let ok = page_du_projet(&uri, &page_perm);
+                if let Some(f) = &trace_perm {
+                    let _ = fs::OpenOptions::new().create(true).append(true).open(f)
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{uri} {ok}\n").as_bytes()));
+                }
+                args.SetState(if ok { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY })?;
+                Ok(())
+            })),
+            &mut jeton,
+        );
+        let (accueil_crash, proxy_crash) = (accueil.clone(), proxy.clone());
+        let _ = coeur.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |vue, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut genre = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut genre)?;
+                journal::ecrire(&format!("Moteur de la page en panne ({})", genre.0));
+                if genre == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                    let _ = proxy_crash.send_event(Evt::MoteurArrete);
+                } else if let Some(vue) = vue {
+                    // la page repart: le dossier se rouvre tout seul
+                    let _ = vue.Navigate(&HSTRING::from(accueil_crash.as_str()));
+                }
+                Ok(())
+            })),
+            &mut jeton,
+        );
         // une video en plein ecran: la fenetre aussi, comme dans le navigateur
         let proxy_plein = proxy.clone();
         let _ = coeur.add_ContainsFullScreenElementChanged(
@@ -736,10 +1060,13 @@ fn main() {
 
     /* -------------------------------------------------------------- vie -- */
     let mut montree = essai;
+    let mut premiere_page = true;
+    let mut relance: Option<PathBuf> = None;
     let mut fermeture = false;
     let mut plein_f11 = false;
     let mut normale: Option<(f64, f64, f64, f64)> = None;
     let ecrire_fin = ecrire.clone();
+    let ecrire_detruit = ecrire.clone();
 
     let quitter = move |control_flow: &mut ControlFlow| {
         // les dernieres ecritures du compte d'abord
@@ -763,7 +1090,7 @@ fn main() {
                 if window.fullscreen().is_none() && !essai {
                     let mut f = etat.v.get("fenetre").and_then(Value::as_object).cloned().unwrap_or_default();
                     let agrandie = window.is_maximized();
-                    if !agrandie {
+                    if !agrandie && !window.is_minimized() {
                         let e = window.scale_factor();
                         let pos = window.outer_position().map(|p| p.to_logical::<f64>(e));
                         let taille = window.inner_size().to_logical::<f64>(e);
@@ -781,6 +1108,8 @@ fn main() {
                     etat.v.insert("fenetre".into(), Value::Object(f));
                     etat.ecrire();
                 }
+                // la fenetre part tout de suite; la page finit d'ecrire derriere
+                window.set_visible(false);
                 let _ = webview.evaluate_script(VIDER_PUIS_FERMER);
                 let p = proxy.clone();
                 thread::spawn(move || {
@@ -802,12 +1131,36 @@ fn main() {
             Event::UserEvent(Evt::PageChargee(url)) => {
                 if !montree {
                     montree = true;
-                    if maximise {
-                        window.set_maximized(true);
+                    if essai {
+                        // deja montree hors de l'ecran; le clavier reste a qui travaille
+                    } else {
+                        if maximise {
+                            window.set_maximized(true);
+                        }
+                        window.set_visible(true);
+                        window.set_focus();
+                        let _ = webview.focus();
                     }
-                    window.set_visible(true);
-                    window.set_focus();
-                    let _ = webview.focus();
+                }
+                if premiere_page {
+                    premiere_page = false;
+                    // relancee par une mise a jour: la page le dit
+                    let avant = etat.v.get("maj").and_then(|m| m.get("avant")).and_then(Value::as_str).map(str::to_string);
+                    if let Some(avant) = avant {
+                        if avant != version {
+                            dire(&webview, &json!({ "quoi": "maj", "etat": "faite", "version": version, "avant": avant }));
+                        }
+                        if let Some(m) = etat.v.get_mut("maj").and_then(Value::as_object_mut) {
+                            m.shift_remove("avant");
+                        }
+                        etat.ecrire();
+                    }
+                    // la verification du jour, un peu apres le demarrage (jamais en essai)
+                    let m = app.maj.lock().unwrap();
+                    if !essai && m.auto && maj_due(m.verifie_le) {
+                        drop(m);
+                        chercher_maj(&app, &proxy, Duration::from_secs(8), false);
+                    }
                 }
                 // F5 sur #/une-serie aussi
                 let page = url.split('#').next().unwrap_or("").to_ascii_lowercase();
@@ -829,7 +1182,7 @@ fn main() {
                 match m.get("t").and_then(Value::as_str) {
                     Some("sauver") => {
                         if let Some(d) = m.get("donnees").and_then(Value::as_object) {
-                            if compte.fichier.is_some() {
+                            if compte.a_un_fichier() {
                                 let _ = ecrire.send(Ecriture::Donnees(d.clone()));
                             }
                         }
@@ -839,6 +1192,10 @@ fn main() {
                         plein_f11 = window.fullscreen().is_none();
                         window.set_fullscreen(if plein_f11 { Some(Fullscreen::Borderless(None)) } else { None });
                     }
+                    Some("quitter-plein-ecran") if plein_f11 => {
+                        plein_f11 = false;
+                        window.set_fullscreen(None);
+                    }
                     Some("outils") => {
                         if webview.is_devtools_open() {
                             webview.close_devtools();
@@ -846,7 +1203,26 @@ fn main() {
                             webview.open_devtools();
                         }
                     }
+                    Some("app") if !fermeture => agir(&m, &app, &proxy, &mut etat),
                     _ => {}
+                }
+            }
+            Event::UserEvent(Evt::AppDit(v)) => dire(&webview, &v),
+            Event::UserEvent(Evt::MajVerifiee(quand)) => {
+                let mut m = etat.v.get("maj").and_then(Value::as_object).cloned().unwrap_or_default();
+                m.insert("verifie_le".into(), Value::from(quand));
+                etat.v.insert("maj".into(), Value::Object(m));
+                etat.ecrire();
+            }
+            Event::UserEvent(Evt::Relancer(nouvel)) => {
+                // la page finit d'ecrire, la fenetre se ferme, la nouvelle version demarre (LoopDestroyed)
+                let mut m = etat.v.get("maj").and_then(Value::as_object).cloned().unwrap_or_default();
+                m.insert("avant".into(), Value::from(version.clone()));
+                etat.v.insert("maj".into(), Value::Object(m));
+                etat.ecrire();
+                relance = Some(nouvel);
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(window.hwnd() as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
             }
             Event::UserEvent(Evt::ImportFait(de, n)) => {
@@ -854,9 +1230,232 @@ fn main() {
                 etat.ecrire();
             }
             Event::UserEvent(Evt::FermerMaintenant) => quitter(control_flow),
+            Event::UserEvent(Evt::MoteurArrete) => {
+                window.set_visible(false);
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("Netflox")
+                    .set_description("Le moteur de la page (WebView2) s'est arrêté. Relance Netflox : ta progression déjà écrite ne bouge pas.")
+                    .show();
+                quitter(control_flow);
+            }
+            // arret ou redemarrage de Windows: au moins les ecritures du compte en cours
+            Event::LoopDestroyed => {
+                let (fait, attendre) = mpsc::channel();
+                if ecrire_detruit.send(Ecriture::Fin(fait)).is_ok() {
+                    let _ = attendre.recv_timeout(Duration::from_secs(3));
+                }
+                // apres une mise a jour: la nouvelle version, avec les memes options
+                // (sauf la version d'essai: la nouvelle dit la sienne)
+                if let Some(exe) = relance.take() {
+                    let options: Vec<&String> =
+                        argv.iter().skip(1).filter(|a| *a != "--apres-maj" && !a.starts_with("--essai-version=")).collect();
+                    match std::process::Command::new(&exe).args(options).arg("--apres-maj").spawn() {
+                        Ok(_) => journal::ecrire("Relance apres la mise a jour"),
+                        Err(e) => journal::ecrire(&format!("Relance impossible : {e}")),
+                    }
+                }
+            }
             _ => {}
         }
     });
+}
+
+/* ------------------------------------------------- ce que la page demande -- */
+
+/// L'evenement « netflox-app » de la page, avec ce detail.
+fn dire(webview: &WebView, v: &Value) {
+    let _ = webview.evaluate_script(&format!("window.dispatchEvent(new CustomEvent('netflox-app', {{ detail: {v} }}))"));
+}
+
+fn secondes_maintenant() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn maj_due(verifie_le: u64) -> bool {
+    secondes_maintenant().saturating_sub(verifie_le) >= maj::INTERVALLE
+}
+
+/// Demande a GitHub (en fond) s'il y a plus recent; la page recoit la reponse.
+/// a_la_demande: la page attend une reponse meme quand il n'y a rien.
+fn chercher_maj(app: &Arc<appli::Appli>, proxy: &EventLoopProxy<Evt>, apres: Duration, a_la_demande: bool) {
+    {
+        let mut m = app.maj.lock().unwrap();
+        if m.en_cours.is_some() {
+            return;
+        }
+        m.en_cours = Some("cherche");
+        m.erreur = None;
+    }
+    let (app, proxy) = (app.clone(), proxy.clone());
+    thread::spawn(move || {
+        thread::sleep(apres);
+        let r = maj::chercher(&app.version, &env::temp_dir(), app.essai_maj.as_deref());
+        let quand = secondes_maintenant();
+        let mut m = app.maj.lock().unwrap();
+        m.en_cours = None;
+        m.verifie_le = quand;
+        let dit = match &r {
+            Ok(Some(o)) => {
+                journal::ecrire(&format!("Mise a jour disponible : {}", o.version));
+                m.offre = Some(o.clone());
+                Some(json!({ "quoi": "maj", "etat": "offre", "offre": o.pour_la_page() }))
+            }
+            Ok(None) => {
+                m.offre = None;
+                a_la_demande.then(|| json!({ "quoi": "maj", "etat": "a-jour" }))
+            }
+            Err(e) => {
+                journal::ecrire(&format!("Mises a jour : {e}"));
+                m.erreur = Some(e.clone());
+                a_la_demande.then(|| json!({ "quoi": "maj", "etat": "erreur", "erreur": e }))
+            }
+        };
+        drop(m);
+        let _ = proxy.send_event(Evt::MajVerifiee(quand));
+        if let Some(v) = dit {
+            let _ = proxy.send_event(Evt::AppDit(v));
+        }
+    });
+}
+
+/// La date du jour, AAAAMMJJ (l'entree de Windows la garde ainsi).
+fn date_du_jour() -> String {
+    iso_maintenant()[..10].replace('-', "")
+}
+
+/// Un message { t: 'app', quoi, ... } de la page.
+fn agir(m: &Value, app: &Arc<appli::Appli>, proxy: &EventLoopProxy<Evt>, etat: &mut Etat) {
+    let quoi = m.get("quoi").and_then(Value::as_str).unwrap_or("");
+    let (app2, proxy2) = (app.clone(), proxy.clone());
+    let dire_plus_tard = move |v: Value| {
+        let _ = proxy2.send_event(Evt::AppDit(v));
+    };
+    match quoi {
+        "maj-chercher" => chercher_maj(app, proxy, Duration::ZERO, true),
+        "maj-auto" => {
+            let on = m.get("on").and_then(Value::as_bool).unwrap_or(true);
+            app.maj.lock().unwrap().auto = on;
+            let mut r = etat.v.get("maj").and_then(Value::as_object).cloned().unwrap_or_default();
+            r.insert("auto".into(), Value::from(on));
+            etat.v.insert("maj".into(), Value::Object(r));
+            etat.ecrire();
+        }
+        "maj-installer" => {
+            let offre = {
+                let mut e = app.maj.lock().unwrap();
+                if e.en_cours.is_some() {
+                    return;
+                }
+                let o = e.offre.clone();
+                if o.is_some() {
+                    e.en_cours = Some("installe");
+                }
+                o
+            };
+            let Some(offre) = offre else {
+                return dire_plus_tard(json!({ "quoi": "maj", "etat": "erreur", "erreur": "aucune mise à jour à installer" }));
+            };
+            let proxy = proxy.clone();
+            thread::spawn(move || {
+                let r = maj::installer(&offre, &app2.exe);
+                app2.maj.lock().unwrap().en_cours = None;
+                match r {
+                    Ok(exe) => {
+                        journal::ecrire(&format!("Mise a jour {} posee", offre.version));
+                        let _ = proxy.send_event(Evt::AppDit(json!({ "quoi": "maj", "etat": "relance", "version": offre.version })));
+                        let _ = proxy.send_event(Evt::Relancer(exe));
+                    }
+                    Err(e) => {
+                        journal::ecrire(&format!("Mise a jour ratee : {e}"));
+                        // l'offre ne vaut plus: « Verifier » relira la release (corrigee, peut-etre)
+                        let mut m = app2.maj.lock().unwrap();
+                        m.erreur = Some(e.clone());
+                        m.offre = None;
+                        drop(m);
+                        let _ = proxy.send_event(Evt::AppDit(json!({ "quoi": "maj", "etat": "erreur", "erreur": e })));
+                    }
+                }
+            });
+        }
+        "partage-lancer" => {
+            let mode = m.get("mode").and_then(Value::as_str).unwrap_or("").to_string();
+            let code = m.get("code").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+            thread::spawn(move || {
+                let r = app2.partage.lancer(&mode, code.as_deref(), std::process::id());
+                dire_plus_tard(json!({ "quoi": "partage", "ok": r.is_ok(), "erreur": r.err() }));
+            });
+        }
+        "partage-arreter" => {
+            let r = app.partage.arreter();
+            dire_plus_tard(json!({ "quoi": "partage", "ok": r.is_ok(), "erreur": r.err(), "arret": true }));
+        }
+        "installer" => {
+            let (version, date) = (app.version.clone(), date_du_jour());
+            thread::spawn(move || {
+                let r = appli::installer(&app2.exe, &version, &date, app2.essai);
+                if let Err(e) = &r {
+                    journal::ecrire(&format!("Installation ratee : {e}"));
+                }
+                dire_plus_tard(json!({ "quoi": "installation", "ok": r.is_ok(), "erreur": r.as_ref().err(),
+                                       "exe": r.ok().map(|p| p.display().to_string()) }));
+            });
+        }
+        _ => {}
+    }
+}
+
+/// « Desinstaller » dans les Parametres de Windows. Les donnees restent.
+fn desinstaller(donnees: &Path, argv: &[String], essai: bool) {
+    let muet = essai || argv.iter().any(|a| a == "--silencieux");
+    let dialogue = |niveau, texte: &str| {
+        rfd::MessageDialog::new().set_level(niveau).set_title("Netflox").set_description(texte).show();
+    };
+    if !verrou(donnees) {
+        if !muet {
+            dialogue(rfd::MessageLevel::Info, "Netflox est ouvert : ferme-le, puis relance la désinstallation.");
+        }
+        return;
+    }
+    if !muet {
+        let oui = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Info)
+            .set_title("Netflox")
+            .set_description(format!(
+                "Désinstaller Netflox de ce PC ?
+
+Le raccourci du menu Démarrer et l'app partent. Ta bibliothèque, ta progression                  et tes réglages restent ({}) : une réinstallation les retrouve.",
+                donnees.display()
+            ))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show();
+        if oui != rfd::MessageDialogResult::Yes {
+            return;
+        }
+    }
+    journal::ouvrir(donnees);
+    let exe = env::current_exe().unwrap_or_default();
+    match appli::desinstaller(&exe, essai) {
+        Ok(()) if !muet => dialogue(rfd::MessageLevel::Info, "Netflox est désinstallé."),
+        Err(e) if !muet => dialogue(rfd::MessageLevel::Error, &format!("La désinstallation n'a pas abouti : {e}")),
+        _ => {}
+    }
+}
+
+/// WebView2 absent ou qui ne demarre pas: on le dit, avec ou le trouver.
+fn moteur_absent(erreur: &str) {
+    let ouvrir = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Netflox")
+        .set_description(format!(
+            "Le moteur WebView2 de Windows n'a pas pu démarrer.\n\n{erreur}\n\nIl s'installe depuis le site de Microsoft \
+             (« WebView2 Runtime », version Evergreen). Ouvrir la page de téléchargement ?"
+        ))
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show();
+    if ouvrir == rfd::MessageDialogResult::Yes {
+        ouvrir_dehors("https://developer.microsoft.com/microsoft-edge/webview2/");
+    }
 }
 
 /* Le dossier deja choisi: la page le retrouve, mais Chromium redemande la

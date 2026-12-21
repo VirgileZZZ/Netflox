@@ -15,7 +15,7 @@ def verifie(nom, cond, detail=""):
 
 T = tempfile.mkdtemp(prefix="netflox-generiques-")
 shutil.copy(os.path.join(partager.RACINE, "index.html"), T)
-for d in ("js", "icones"):
+for d in ("js", "css", "icones"):
     shutil.copytree(os.path.join(partager.RACINE, d), os.path.join(T, d))
 S1 = os.path.join(T, "videos", "serie-test", "saison1"); os.makedirs(S1)
 for n in (1, 2, 3):
@@ -88,7 +88,8 @@ with sync_playwright() as p:
     verifie("son menu: seulement passer automatiquement", m == ["intro:auto", "fin:auto"], m)
     pi.click('#introMenu [data-seg="intro:auto"]')
     verifie("et ce choix marche", pi.evaluate("() => store.get('introAuto', false)") is True)
-    pi.evaluate("() => { V.currentTime = 1.8; V.play(); }")
+    # parti bien avant: un saut juste avant le generique (ou dedans) veut le voir, il n'est pas saute
+    pi.evaluate("() => { V.currentTime = 0.2; V.play(); }")
     pi.wait_for_function("() => V.currentTime > 9", timeout=10000)
     verifie("le generique est passe tout seul", pi.evaluate("() => V.currentTime") >= 9.5, pi.evaluate("() => V.currentTime"))
     b.close()
