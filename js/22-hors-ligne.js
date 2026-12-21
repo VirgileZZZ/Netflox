@@ -21,7 +21,9 @@ const HL_SUITE = 3;                      // « Telecharger la suite »: les troi
 
 /** Le telechargement a un sens: un lien de partage, dans un contexte sur. */
 function hlDispo(){
-  return !!(S.shared && S.mode === 'http' && window.isSecureContext && navigator.storage && navigator.storage.getDirectory);
+  // un iPhone d'avant iOS 26 a le dossier prive, mais pas d'ecriture en flux: pas de bouton plutot qu'un echec
+  return !!(S.shared && S.mode === 'http' && window.isSecureContext && navigator.storage && navigator.storage.getDirectory &&
+            window.FileSystemFileHandle && 'createWritable' in FileSystemFileHandle.prototype);
 }
 /** Un nom de fichier stable et court pour un chemin: deux hachages de 32 bits, en base 36. */
 function hlNom(rel){
@@ -99,7 +101,13 @@ async function telechargerEpisode(ep, discret){
       .concat(affiche ? [{ c: affiche, url: urlAffiche(affiche.ref.url, 400), genre: 'art', serie: ep.anime }] : []);
     for (const f of aFaire){
       const nom = hlNom(f.c.rel);
-      const taille = await hlEcrireFichier(dossier, nom, f.url, ctrl.signal, f.genre === 'art' ? () => {} : avance);
+      let taille;
+      try { taille = await hlEcrireFichier(dossier, nom, f.url, ctrl.signal, f.genre === 'art' ? () => {} : avance); }
+      catch(e){
+        // l'affiche manque: l'episode reste, la tuile garde son titre
+        if (f.genre === 'art' && !(e && (e.name === 'AbortError' || e.name === 'QuotaExceededError'))) continue;
+        throw e;
+      }
       ecrits.push({ rel: f.c.rel, nom, taille, date: f.c.added || 0, genre: f.genre, serie: f.serie });
     }
     const l = hlListe();

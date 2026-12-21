@@ -234,7 +234,9 @@ async function remplirRepliques(q){
     } catch(e){
       if (jeton !== REPL.jeton) return;
       console.warn('Recherche dans les dialogues impossible', e);
-      sec.innerHTML = enteteRepliques(langue, '') + '<p class="repl-attente">La recherche dans les dialogues ne répond pas pour le moment.</p>';
+      sec.innerHTML = enteteRepliques(langue, '') + '<p class="repl-attente">' + (S.horsLigne
+        ? 'Sans réseau, la recherche dans les dialogues attend le retour du partage.'
+        : 'La recherche dans les dialogues ne répond pas pour le moment.') + '</p>';
       return;
     }
     if (jeton !== REPL.jeton || !sec.isConnected) return;

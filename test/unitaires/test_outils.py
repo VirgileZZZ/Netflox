@@ -8,7 +8,6 @@ ecritures atomiques, la rotation des sauvegardes, le nettoyage des noms de
 dossier, les tables IMDb abimees, et le QR code (relu par OpenCV s'il est la).
 """
 import gzip
-import io
 import json
 import os
 import shutil

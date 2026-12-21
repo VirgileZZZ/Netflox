@@ -236,7 +236,11 @@ with sync_playwright() as p:
     # l'illisible: saute tout seul
     ic = lu(pg, "(r) => edCtx.list.findIndex(e => e.rel === r)", E['casse'])
     lu(pg, "(i) => edGo(i, false)", ic)
-    pg.wait_for_timeout(3200)
+    # un etat, pas une duree: sous la charge de la suite complete, 3 s ne suffisaient pas toujours
+    try:
+        pg.wait_for_function("(i) => edCtx && edCtx.i !== i", arg=ic, timeout=10000)
+    except Exception:
+        pass
     verifie('un edit illisible est saute tout seul', lu(pg, "() => edCtx.i") != ic, (ic, lu(pg, "() => edCtx.i")))
     lu(pg, "(r) => { const s = edStatDe(r); s.ko = 3; s.t = 0; s.c = 0; edStatsMarquer(); edStatsEcrire(); closeEdits(); }", E['casse'])
     lu(pg, "(k) => openEdits(k)", K)

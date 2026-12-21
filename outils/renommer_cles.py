@@ -14,7 +14,6 @@ Les fiches sont reecrites comme par le partage (temporaire, fsync, remplacement
 atomique; une fiche illisible n'est jamais ecrasee), les comptes sous le meme
 verrou que le partage et l'app (comptes/.verrou).
 """
-import json
 import os
 import sys
 

@@ -22,7 +22,8 @@ use std::thread;
 use std::time::Duration;
 use windows::core::{Interface, HSTRING};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
-use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::Foundation::FILETIME;
+use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 /// Sans fenetre console (CREATE_NO_WINDOW).
 pub const SANS_FENETRE: u32 = 0x0800_0000;
@@ -43,6 +44,28 @@ pub fn processus_vivant(pid: u32) -> bool {
             // refuse: il existe, il n'est pas a nous
             Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
         }
+    }
+}
+
+/// Le processus `pid` est-il ne apres `moment` (a une seconde pres) ?
+/// Un fichier d'etat laisse par un partage coupe net (PC eteint, processus
+/// tue) garde son pid; Windows peut le redonner a un autre programme, ne
+/// forcement apres la derniere ecriture du fichier. Dans le doute: non.
+fn ne_apres(pid: u32, moment: std::time::SystemTime) -> bool {
+    use std::time::{Duration, UNIX_EPOCH};
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let (mut creation, mut fin, mut noyau, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let ok = GetProcessTimes(h, &mut creation, &mut fin, &mut noyau, &mut user).is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return false;
+        }
+        // des centaines de nanosecondes depuis 1601
+        let cent_ns = ((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64;
+        let Some(depuis_1970) = cent_ns.checked_sub(116_444_736_000_000_000) else { return false };
+        let ne = UNIX_EPOCH + Duration::from_nanos(depuis_1970.saturating_mul(100));
+        ne > moment + Duration::from_secs(1)
     }
 }
 
@@ -143,7 +166,9 @@ impl Partage {
         let notre = self.le_notre();
         let lu = self.lire();
         let pid = lu.as_ref().and_then(|v| v.get("pid")).and_then(Value::as_u64).unwrap_or(0) as u32;
-        let vivant = lu.is_some() && processus_vivant(pid);
+        let ecrit = fs::metadata(self.fichier()).and_then(|m| m.modified()).ok();
+        // un pid repris par un autre programme, ne apres la derniere ecriture: pas notre partage
+        let vivant = lu.is_some() && processus_vivant(pid) && !ecrit.is_some_and(|t| ne_apres(pid, t));
         if lu.is_some() && !vivant {
             // un partage arrete net (PC eteint, processus tue): son etat ne vaut plus.
             // Relu juste avant: un partage tout neuf a pu ecrire le sien entre-temps
@@ -435,6 +460,24 @@ pub fn desinstaller(exe: &Path, essai: bool) -> Result<(), String> {
     }
     journal::ecrire("Desinstalle");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn pid_repris() {
+        let moi = std::process::id();
+        assert!(processus_vivant(moi));
+        // ne avant maintenant: un fichier ecrit a l'instant est bien le sien
+        assert!(!ne_apres(moi, SystemTime::now()));
+        // un fichier de 1990: ce processus est ne apres, le pid a ete repris
+        assert!(ne_apres(moi, UNIX_EPOCH + Duration::from_secs(631_152_000)));
+        // un pid qui n'existe pas: dans le doute, non
+        assert!(!ne_apres(0, UNIX_EPOCH));
+    }
 }
 
 /* ------------------------------------------------------- mises a jour -- */

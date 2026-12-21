@@ -28,6 +28,7 @@ BALISE = re.compile(r"<[^>]*>")
 ASS_BLOC = re.compile(r"\{[^}]*\}")
 ASS_DESSIN = re.compile(r"\{[^}]*\\p[1-9]")
 LIMITE = 300                 # au-dela, la recherche est trop vague pour etre utile
+LANGUES_GARDEES = 4          # les sous-titres lus de 4 langues au plus restent en memoire
 LONGUEUR_MAX = 120
 
 
@@ -144,7 +145,20 @@ class Repliques:
         self.racine = racine
         self.lister = lister
         self.fichiers = {}
+        self.langues = []            # les plus recemment cherchees a la fin
         self.verrou = threading.Lock()
+
+    def _garder(self, langue):
+        """Un invite qui passe toutes les langues une a une ne charge pas
+        tous les sous-titres de la bibliotheque en memoire: au-dela de
+        LANGUES_GARDEES, la langue cherchee il y a le plus longtemps part."""
+        if langue in self.langues:
+            self.langues.remove(langue)
+        self.langues.append(langue)
+        while len(self.langues) > LANGUES_GARDEES:
+            vieille = self.langues.pop(0)
+            for rel in [r for r in self.fichiers if langue_de(r) == vieille]:
+                del self.fichiers[rel]
 
     def _a_jour(self, langue):
         vus = set()
@@ -186,6 +200,7 @@ class Repliques:
             return {"resultats": [], "total": 0, "tronque": False}
         langue = re.sub(r"[^a-z]", "", str(langue).lower())[:3] or "fr"
         with self.verrou:
+            self._garder(langue)
             rels = self._a_jour(langue)
             trouves = []
             premier = max(jetons, key=len)          # le plus long: le moins d'occurrences a verifier

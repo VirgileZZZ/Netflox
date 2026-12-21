@@ -64,6 +64,16 @@ class Recherche(unittest.TestCase):
         os.utime(chemin, (1, 1))
         self.assertEqual(self.r.chercher("dragon")["total"], 1)
 
+    def test_langues_gardees(self):
+        """Passer toutes les langues ne garde en memoire que les dernieres."""
+        self.r.chercher("ton pere", "fr")
+        self.assertTrue(any(R.langue_de(r) == "fr" for r in self.r.fichiers))
+        for langue in ("en", "de", "es", "it"):
+            self.r.chercher("ton pere", langue)
+        self.assertEqual(self.r.langues, ["en", "de", "es", "it"])
+        self.assertFalse(any(R.langue_de(r) == "fr" for r in self.r.fichiers))
+        self.assertEqual(self.r.chercher("ton pere", "fr")["total"], 2)    # relue a la demande
+
 
 if __name__ == "__main__":
     unittest.main()

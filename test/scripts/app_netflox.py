@@ -340,6 +340,9 @@ cas = [
     ({"edstats": {"X": {"n": 1, "j": 0, "jt": 2000}}}, {"edstats": {"X": dict(likee, jt=50)}, "rd.z/1": {"at": 0}}),
     # edvus: un 2 (vu quand il etait permis) ne redescend pas a 1
     ({"edvus": {"a": 2, "b": 1}}, {"edvus": {"a": 1, "c": 2}}),
+    # le journal de « Ton annee » et les coups de coeur: le plus recent gagne
+    ({"bilan.2026-12.pc": {"s": {"a": 60}, "at": 900}, "fav.a": {"on": 1, "at": 50}},
+     {"bilan.2026-12.pc": {"s": {"a": 30}, "at": 800}, "fav.a": {"on": 0, "at": 70}, "bilan.2026-11.tel": {"s": {}, "at": 1}}),
 ]
 for i, (serveur, recu) in enumerate(cas):
     entree, sortie = os.path.join(T, "fusion-%d.json" % i), os.path.join(T, "fusion-%d.out.json" % i)

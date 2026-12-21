@@ -13,7 +13,7 @@ Your own series, anime and films, browsed and played like a streaming service, s
 - **Edits**: a vertical, phone-style feed of fan edits that only shows the ones that spoil nothing you haven't seen yet. Loudness is measured with ffmpeg (EBU R128) so every edit plays at the same level, and duplicates are detected.
 - **Your year**: hours watched per month, top series, biggest day, and a shareable image.
 - **Scans and documents**: a page-by-page reader (manga right-to-left, webtoons left-to-right, remembered per series), PDF, Markdown and text.
-- **Sharing**: a link for your phone or TV on the same network, or a temporary public link through a Cloudflare tunnel, with a QR code. Friends can create a light account to keep their progress, and download an episode to watch offline.
+- **Sharing**: a link for your phone or TV on the same network, or a temporary public link through a Cloudflare tunnel, with a QR code. Friends can create a light account to keep their progress, and download an episode to watch offline (on the internet link only: browsers allow it over https).
 
 ## Getting started
 

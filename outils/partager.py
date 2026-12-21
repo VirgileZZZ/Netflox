@@ -1060,7 +1060,6 @@ def noter(d, hote):
             return False, "episode inconnu"
     if not hote and (not isinstance(invite, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", invite)):
         return False, "invite"
-    nouveau_votant = False
 
     with _verrou_notes:
         if hote:
