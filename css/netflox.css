@@ -1714,8 +1714,7 @@ body:has(#player:not([hidden])) .toast{bottom:calc(120px + env(safe-area-inset-b
 #btnPartage{position:relative}
 #btnPartage.actif::after,#btnPartage.demarre::after{content:'';position:absolute;top:7px;right:7px;width:8px;height:8px;border-radius:50%;
   background:var(--ok);box-shadow:0 0 0 2px var(--bg)}
-#btnPartage.demarre::after{background:var(--warn);animation:ptPouls 1.2s ease-in-out infinite}
-@keyframes ptPouls{50%{opacity:.35}}
+#btnPartage.demarre::after{background:var(--warn)}
 #partagePanel{width:min(380px,calc(100vw - 32px))}
 .pt-modes{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .pt-mode{display:grid;align-content:start;gap:4px;text-align:left;padding:12px;border-radius:var(--r-sm);background:var(--card);
