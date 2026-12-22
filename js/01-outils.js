@@ -13,7 +13,7 @@
 /* La version de la page: la meme que celle du partage (VERSION, partager.py)
    et de l'app (app/Cargo.toml). L'app charge la page depuis le disque: un
    exe 1.0.1 peut afficher une page plus recente, les Parametres disent laquelle. */
-const NETFLOX_VERSION = '1.1.0';
+const NETFLOX_VERSION = '1.2.0';
 /* ==================================================================== */
 /* ==== PURE LOGIC START ==== (fonctions pures, sans DOM ni état)       */
 /* ==================================================================== */

@@ -37,7 +37,7 @@ import urllib.parse
 
 RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFESTE = "bibliotheque-index.json"
-VERSION = "1.1.0"                                # la meme que NETFLOX_VERSION (js/01-outils.js) et app/Cargo.toml
+VERSION = "1.2.0"                                # la meme que NETFLOX_VERSION (js/01-outils.js) et app/Cargo.toml
 ACCOMPAGNEMENT = "bibliotheque.json"            # depose par la page dans chaque serie
 NOTES_INVITES = "notes-invites.json"            # les notes des invites, a part: ils n'ecrivent jamais dans le fichier de l'hote
 DOSSIERS_MEDIA = ("videos", "video")
