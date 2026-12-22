@@ -1173,14 +1173,24 @@ function edObserve(){
   if (edObs) edObs.disconnect();
   edObs = new IntersectionObserver((entrees) => {
     for (const en of entrees){
-      if (!en.isIntersecting || en.intersectionRatio < .55) continue;
+      /* une diapo qui quitte l'ecran pour de bon: son edit reviendra a son
+         debut. Bord contre bord (alignee juste au-dessus de celle a l'ecran),
+         elle compte encore comme « visible »: c'est son taux, nul, qui le dit. */
+      if (!en.isIntersecting || en.intersectionRatio < .002){ edRembobiner(+en.target.dataset.i); continue; }
+      if (en.intersectionRatio < .55) continue;
       // pendant un saut, les diapos traversees ne prennent pas la main:
       // sinon celle du milieu se chargerait et demarrerait pour rien
       if (edCible !== null && +en.target.dataset.i !== edCible) continue;
       edFocus(+en.target.dataset.i);
     }
-  }, { root: rail, threshold: [0, .55, .9] });
+  }, { root: rail, threshold: [0, .002, .55, .9] });   // .002: prevenu quand il n'en reste rien
   $$('.ed-slide', rail).forEach(el => edObs.observe(el));
+}
+/** L'edit d'une diapo sortie de l'ecran, remis au debut pour la prochaine fois. */
+function edRembobiner(j){
+  const v = edVideo(j);
+  if (!edCtx || j === edCtx.i || !v || !v.getAttribute('src') || !v.paused || v.currentTime === 0) return;
+  v.currentTime = 0;
 }
 /* Le voisinage qu'on garde branche. Avant: quatre videos en prechargement
    complet a chaque diapo, ~25 Mo d'un coup, un edit de 205 Mo telecharge en
@@ -1284,16 +1294,15 @@ function edFree(garde){
 }
 function edPlay(i){
   /* L'edit qu'on quitte se met en pause tout de suite, mais ne revient a son
-     debut qu'une fois sorti de l'ecran: le remettre a zero pendant le
-     defilement montrait, sur un telephone plus lent, une image « d'entre-deux »
-     de l'edit qui s'en allait avant d'arriver au suivant. */
+     debut qu'une fois entierement sorti de l'ecran (edObserve). Le remettre a
+     zero pendant le defilement montrait sa premiere image avant d'arriver au
+     suivant; une minuterie de 900 ms ne suffisait pas: une molette lente, ou
+     l'alignement qui attend la fin du geste, le laissaient plus longtemps a
+     l'ecran. */
   for (const [j] of edSrcs){
     if (j === i) continue;
     const v = edVideo(j);
-    if (v && !v.paused){
-      v.pause();
-      setTimeout(() => { if (edCtx && edCtx.i !== j && v.isConnected && v.paused) v.currentTime = 0; }, 900);
-    }
+    if (v && !v.paused) v.pause();
   }
 
   const v = edVideo(i);
@@ -1504,7 +1513,10 @@ $('#edRail').addEventListener('ended', (ev) => {
 function edSauterIllisible(i){
   setTimeout(() => {
     const s = edSlide(i);
-    if (edCtx && edCtx.i === i && s && s.querySelector('.ed-bad:not(.reseau)')) edStep(edCtx.sens || 1);
+    if (!edCtx || edCtx.i !== i || !s || !s.querySelector('.ed-bad:not(.reseau)')) return;
+    // au bout du fil, il n'y a plus de suivant: on repart dans l'autre sens
+    const d = edCtx.sens || 1;
+    edStep(i + d < 0 || i + d >= edCtx.list.length ? -d : d);
   }, 1500);
 }
 function edIllisible(s){

@@ -154,6 +154,22 @@ with sync_playwright() as p:
     pg.click('#edMute')
     verifie('volume a zero: le haut-parleur rend le dernier volume', abs(lu(pg, "() => edVolume()") - 0.6) < 1e-6 and not lu(pg, "() => edMuted()"))
 
+    # quitter un edit en defilant lentement (molette, pouce qui hesite): tant
+    # qu'il est encore a l'ecran, il garde son image; il ne revient a son debut
+    # qu'une fois sorti. Avant, une minuterie de 900 ms le remettait a zero
+    # meme encore visible, et sa premiere image passait pendant le defilement.
+    pg.wait_for_function("() => edCtx.i === 0 && !edVideo(0).paused && edVideo(0).currentTime > .6", timeout=10000)
+    lu(pg, "() => { const r = $('#edRail'); r.style.scrollSnapType = 'none'; r.scrollTop = r.clientHeight * .6; }")
+    pg.wait_for_function("() => edCtx.i === 1", timeout=5000)
+    pg.wait_for_timeout(1400)
+    t = lu(pg, "() => ({ t: edVideo(0).currentTime, pause: edVideo(0).paused })")
+    verifie("l'edit qu'on quitte, encore a moitie a l'ecran, ne saute pas a sa premiere image", t['pause'] and t['t'] > .5, t)
+    lu(pg, "() => { const r = $('#edRail'); r.scrollTop = r.clientHeight; }")
+    pg.wait_for_timeout(500)
+    verifie("sorti de l'ecran, il revient a son debut pour la prochaine fois", lu(pg, "() => edVideo(0).currentTime") == 0,
+            lu(pg, "() => edVideo(0).currentTime"))
+    lu(pg, "() => { $('#edRail').style.scrollSnapType = ''; }")
+
     # un coup de coeur part dans la fiche
     lu(pg, "() => edGo(2, false)")
     pg.wait_for_timeout(400)
