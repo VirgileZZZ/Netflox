@@ -415,7 +415,7 @@ img[data-art]{object-position:var(--ax,50%) 50%}
 @keyframes vtSort{to{opacity:0}}
 @keyframes vtEntre{from{opacity:0}}
 @media (prefers-reduced-motion:reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none !important}}
-.dinfo{flex:1;min-width:260px}
+.dinfo{flex:1;min-width:min(260px,100%)}   /* sous 300 px, 260 debordait de la fiche */
 .dinfo h1{font-size:clamp(1.7rem,4vw,2.7rem);font-weight:800;letter-spacing:-.045em;line-height:1.05;margin-bottom:10px}
 .dstats{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:.88rem;margin-bottom:18px}
 .dactions{display:flex;gap:10px;flex-wrap:wrap}
@@ -1114,7 +1114,9 @@ img[data-art]{object-position:var(--ax,50%) 50%}
 .epage-th{position:relative;width:min(420px,100%);aspect-ratio:16/9;border-radius:var(--r);overflow:hidden;background:linear-gradient(135deg,#181828,#101019);flex:none}
 .epage-th img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .4s}
 .epage-th img.in{opacity:1}
-.epage-info{display:grid;gap:8px;min-width:0;flex:1}
+/* une colonne d'au moins 240 px a cote de la miniature, sinon dessous: plus
+   etroite, le titre et les etoiles en sortaient (paysage de 640 px) */
+.epage-info{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:min(240px,100%);flex:1}
 .epage-k{font-size:.78rem;font-weight:800;text-transform:uppercase;letter-spacing:.12em;color:var(--accent2)}
 .epage-info h1{font-size:clamp(1.5rem,3vw,2.2rem);letter-spacing:-.03em;line-height:1.1;overflow-wrap:anywhere}
 .epage-meta{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -1308,8 +1310,9 @@ img[data-art]{object-position:var(--ax,50%) 50%}
   .ann-touches{display:none}
 }
 /* le menu du clic droit sur un episode */
+/* jamais plus large que l'ecran: a 280 px, 300 px sortaient par la droite */
 .ctx{
-  position:fixed;z-index:400;min-width:230px;max-width:300px;padding:6px;border-radius:var(--r);
+  position:fixed;z-index:400;min-width:min(230px,calc(100vw - 16px));max-width:min(300px,calc(100vw - 16px));padding:6px;border-radius:var(--r);
   background:#101017;border:1px solid var(--line2);box-shadow:var(--sh);
 }
 .ctx h5{font-size:.72rem;font-weight:600;color:var(--dim);padding:5px 10px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1418,17 +1421,24 @@ img[data-art]{object-position:var(--ax,50%) 50%}
 .ed-prog:hover .ed-track i::after,.ed-prog.grab .ed-track i::after{transform:translateY(-50%) scale(1)}
 
 /* ============================================================ misc ====== */
+/* Pose a left:50%, la boite n'avait que la moitie de l'ecran pour s'etaler:
+   sur un telephone, une phrase tenait sur quatre lignes. Sa largeur est
+   donc celle du texte, jusqu'a 90 % de l'ecran; le bouton reste a cote. */
 .toast{
   position:fixed;left:50%;bottom:calc(26px + env(safe-area-inset-bottom));transform:translate(-50%,20px);z-index:300;
+  display:flex;align-items:center;gap:14px;width:max-content;max-width:min(90vw,560px);
   background:rgba(16,16,24,.97);border:1px solid var(--line2);border-radius:var(--r);padding:11px 18px;
-  font-size:.88rem;box-shadow:var(--sh);opacity:0;transition:.25s;pointer-events:none;max-width:90vw;
+  font-size:.88rem;box-shadow:var(--sh);opacity:0;transition:.25s;pointer-events:none;
 }
 .toast.on{opacity:1;transform:translate(-50%,0)}
 .toast.ok{border-color:rgba(40,224,160,.4)}
 .toast.bad{border-color:rgba(255,92,92,.45)}
-.toast .tundo{margin-left:14px;color:var(--accent);font-weight:700;font-size:.84rem;pointer-events:auto}
+.toast .tundo{flex:none;color:var(--accent);font-weight:700;font-size:.84rem;pointer-events:auto}
 /* seul « Annuler » se clique: le reste du message laisse passer le doigt */
 body:has(#player:not([hidden])) .toast{bottom:calc(120px + env(safe-area-inset-bottom))}
+/* dans les scans, au-dessus de la barre du bas (deux rangees sur un telephone) */
+body:has(#scanview:not([hidden])) .toast{bottom:calc(84px + env(safe-area-inset-bottom))}
+@media (max-width:560px){ body:has(#scanview:not([hidden])) .toast{bottom:calc(128px + env(safe-area-inset-bottom))} }
 .toast .tundo:hover{text-decoration:underline}
 .scanbar{position:fixed;top:0;left:0;height:2px;background:var(--grad);z-index:80;transition:width .2s;box-shadow:0 0 12px var(--accent)}
 @media (max-width:820px){
@@ -1553,6 +1563,8 @@ body:has(#player:not([hidden])) .toast{bottom:calc(120px + env(safe-area-inset-b
   .pctrl{gap:2px}
   .psep{margin:0 2px}
   .ptime{padding:0 4px;font-size:.8rem}
+  /* la page d'un episode: la miniature laisse au titre la moitie de l'ecran */
+  .epage-th{width:min(420px,45vw)}
 }
 @media (max-height:500px) and (orientation:landscape) and (max-width:620px){
   .pbtn{width:32px;height:32px}
@@ -1759,3 +1771,133 @@ body:has(#player:not([hidden])) .toast{bottom:calc(120px + env(safe-area-inset-b
   .pt-lien{grid-template-columns:1fr;justify-items:center}
   .pt-infos{justify-items:center;text-align:center}
 }
+
+/* ============================================== telephone, au crible ===
+   Ce que test/scripts/mobile_isole.py a trouve de 280 a 844 px de large,
+   sur des titres interminables et des mots sans espace. */
+
+/* La recherche: sans la place d'ecrire « Rechercher… », la loupe seule,
+   plutot qu'un « Rec » coupe net. */
+.search{container-type:inline-size}
+@container (max-width:142px){ .search input::placeholder{color:transparent} }
+
+/* Le lecteur de documents: le titre prend la place qui reste, ses details
+   tiennent sur une ligne (ils s'empilaient sur quatre a 320 px). */
+.rtitle{flex:1 1 auto}
+.rspace{display:none}
+.rtitle span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* une adresse ou un mot sans fin se replie au lieu de sortir de l'ecran */
+.prose{overflow-wrap:break-word}
+.prose table{display:block;max-width:100%;overflow-x:auto}
+
+/* L'accueil d'un lien: le dernier lien ne colle plus au bord du bas (ni
+   sous la barre d'accueil de l'iPhone). */
+.welcome{padding-bottom:calc(28px + env(safe-area-inset-bottom))}
+
+/* Ton annee: les mois en initiales quand la place manque (« janvfévr.mars »
+   se chevauchait a 280 px); le nom entier reste pour le lecteur d'ecran. */
+.bm-graph{container-type:inline-size}
+@container (max-width:420px){
+  .bm-mois{font-size:0}
+  .bm-mois::after{content:attr(data-i);font-size:.72rem}
+}
+
+@media (pointer:coarse){
+  /* noter au doigt: des etoiles de 26 px plutot que de 15 a 21, et des
+     demi-zones qui debordent dans l'espace autour sans rien deplacer */
+  .ratebox .rate.set,.epage-meta .rate.set{font-size:1.6rem;gap:6px}
+  .ratebox .rate.set .hz,.epage-meta .rate.set .hz{top:-9px;bottom:-9px}
+  .ratebox .rate.set .hz.l,.epage-meta .rate.set .hz.l{left:-3px}
+  .ratebox .rate.set .hz.r,.epage-meta .rate.set .hz.r{right:-3px}
+  /* iOS zoome sous 16 px: ce selecteur-ci battait la regle generale */
+  .repl-langue select{font-size:16px}
+  /* le nom de l'oeuvre, dans le fil d'edits: une ligne de 23 px a toucher */
+  .ed-name .ed-oeuvre{padding:8px 0;margin:-8px 0}
+  /* les etoiles d'une ligne d'episode: plus grandes, et une zone qui deborde
+     au-dessus et au-dessous de la rangee d'etoiles */
+  .ep .rate{font-size:1.05rem;gap:3px}
+  .ep .rate.set .hz{top:-7px;bottom:-7px}
+  /* les curseurs se prennent au doigt sur 32 px, la piste reste fine */
+  .scrub{height:32px}
+  .sv-bot input[type=range]{height:32px}
+  .bm-tableau summary{padding:10px 0}
+  /* « Annuler », « Créer »: 44 px sous le doigt, sans grossir le message */
+  .toast .tundo{padding:12px 12px;margin:-12px -12px}
+}
+
+@media (max-width:560px){
+  /* Deux colonnes, meme a 280 px: a 320 px, chaque grille n'avait plus
+     qu'une carte geante par ligne. */
+  .gridview,.gridview.posters{grid-template-columns:repeat(auto-fill,minmax(min(150px,calc(50% - 6px)),1fr))}
+  .volgrid{grid-template-columns:repeat(auto-fill,minmax(min(150px,calc(50% - 7px)),1fr))}
+  /* le titre d'une rangee reste entier; son sous-titre passe dessous */
+  .row-head{flex-wrap:wrap;row-gap:3px}
+  /* Les boutons d'une fiche: Lecture sur toute la largeur, les autres a
+     leur largeur puis etires jusqu'au bord: chaque rangee est pleine, plus
+     d'escalier de largeurs differentes. Leur icone ne se tasse plus quand
+     le texte passe a la ligne. */
+  .dactions .btn,.hero-actions .btn{flex:1 1 auto;padding-left:16px;padding-right:16px}
+  .dactions .btn-light,.hero-actions .btn-light{flex-basis:100%}
+  .dactions .btn svg,.hero-actions .btn svg{flex:none}
+  /* un titre d'episode sans fin: trois lignes, le reste sur sa page */
+  .ep .epinfo b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+  /* Le fil d'edits: la croix et le nom en entier sur la premiere rangee,
+     le compteur et les pastilles dessous (le nom tombait a « Serie… »). */
+  .ed-top{flex-wrap:wrap;row-gap:10px;padding-bottom:34px}
+  .ed-name{flex:1 1 calc(100% - 64px)}
+  .ed-count{margin-left:auto}
+  .ed-annoter{position:static;margin-top:8px;width:max-content}
+  /* le pourcentage lu se voit deja dans la barre du haut */
+  .rpct{display:none}
+}
+/* Sous 380 px, « 9,4/10 » sortait de la ligne d'episode (coupe net par
+   content-visibility): la note passe sous la miniature et le titre ensemble. */
+@media (max-width:380px){
+  .ep{grid-template-areas:"num th info go" "num note note go"}
+}
+/* Sous 300 px (un pliant ferme), la miniature laisse sa place au titre. */
+@media (max-width:300px){
+  .ep{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"num info go" "num note go"}
+  .ep .epth{display:none}
+}
+
+/* =========================================================== encoche ====
+   L'appli posee sur l'ecran d'accueil d'un iPhone (barre d'etat translucide,
+   viewport-fit=cover) dessine jusque sous l'encoche. En portrait, la barre
+   du haut grandit de la hauteur de l'encoche : les pages se calent sur cette
+   hauteur pleine, pas sur --top seul, sinon leur bouton retour passe sous la
+   barre. En paysage, l'encoche est sur un cote et la barre d'accueil en bas :
+   le contenu, la barre du haut, les panneaux et les barres des lecteurs s'en
+   ecartent. Partout ailleurs env() vaut 0 et rien ne bouge. */
+:root{--top-plein:calc(var(--top) + env(safe-area-inset-top))}
+.pagehead{padding-top:calc(var(--top-plein) + 26px)}
+.dhero{padding-top:calc(var(--top-plein) + 42px)}
+.welcome{padding-top:calc(var(--top-plein) + 26px)}
+.cpanel{
+  top:calc(var(--top-plein) - 4px);right:max(16px,env(safe-area-inset-right));
+  max-height:calc(100vh - var(--top-plein) - 16px - env(safe-area-inset-bottom));
+  max-height:calc(100dvh - var(--top-plein) - 16px - env(safe-area-inset-bottom));
+}
+/* la marque deborde de 5 px a gauche (margin-left:-5px) : on les rend a l'encoche */
+.topbar{padding-left:max(22px,calc(env(safe-area-inset-left) + 5px));padding-right:max(22px,env(safe-area-inset-right))}
+main{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+.sv-bot{padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+@media (max-width:560px){
+  .topbar{padding-left:max(14px,calc(env(safe-area-inset-left) + 5px));padding-right:max(14px,env(safe-area-inset-right))}
+  .sv-bot{padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+}
+@media (orientation:landscape){
+  .rtop{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+  .rbody{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+  .rtoc{right:max(16px,env(safe-area-inset-right))}
+  .sv-top{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+  .sv-bot{padding-left:max(20px,env(safe-area-inset-left));padding-right:max(20px,env(safe-area-inset-right))}
+  .ed-top{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+  .ed-side{right:max(14px,env(safe-area-inset-right))}
+  .ed-cap{padding-left:max(20px,env(safe-area-inset-left));padding-right:calc(74px + env(safe-area-inset-right))}
+  .menu{right:max(22px,env(safe-area-inset-right))}
+}
+/* la sonde que lit le menu d'un episode pour ne pas glisser sous l'encoche
+   (une classe plutot qu'un style ecrit dans la page : la CSP les refuse) */
+.sonde-encoche{position:fixed;inset:0;visibility:hidden;pointer-events:none;z-index:-1;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}

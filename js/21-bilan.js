@@ -200,7 +200,7 @@ function graphiqueMoisHTML(r){
           (r.mesure[i] > 0 ? '<i class="bm-mes" style="height:' + hMes + '%"></i>' : '') +
           (r.estime[i] > 0 ? '<i class="bm-est" style="height:' + hEst + '%"></i>' : '') +
         '</span>' +
-      '</button><span class="bm-mois">' + MOIS_COURTS[i] + '</span></div>';
+      '</button><span class="bm-mois" data-i="' + MOIS_LONGS[i][0].toUpperCase() + '">' + MOIS_COURTS[i] + '</span></div>';
   }).join('');
   return '<section class="bilan-bloc">' +
     '<div class="bilan-bloc-tete"><h2>Mois par mois</h2>' +

@@ -26,7 +26,8 @@ SCRIPTS = os.path.join(ICI, "scripts")
 # fausse bibliotheque dans un dossier temporaire: rien de la vraie
 ISOLES = ["securite", "convertir_isole", "spoilers", "coups_de_coeur", "annoter_suite", "edits_isole", "lecteurs_isole",
           "ux_isole", "sauvegardes_isole", "scans_zoom", "suivant_annuler", "adresses", "compte_hote",
-          "comptes", "generiques_hote", "notes_invites", "idees_isole", "app_netflox", "app_outils"]
+          "comptes", "generiques_hote", "notes_invites", "idees_isole", "telecharger_isole", "mobile_isole",
+          "app_netflox", "app_outils"]
 # s'appuient sur ta vraie bibliotheque (des series par leur nom, l'index du partage)
 VRAIE = ["edits_son_boucle", "confort", "nouveautes", "spoilers_reel", "apercu", "banniere_en_cours",
          "cadrage_affiches", "clic_droit", "ecran_chargement", "edits_episode", "fil_stable", "films",

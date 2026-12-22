@@ -511,7 +511,6 @@ function renderAnime(key){
                '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M13 3v5h5"/></svg>' +
                esc(readingLabels(a).join(' · ')) + '</button>' : '') +
             favButtonHTML(a.key) +
-            (typeof boutonSuiteHTML === 'function' ? boutonSuiteHTML(a) : '') +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -1551,6 +1550,20 @@ const ICO_VU = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stro
 const ICO_PASVU = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 8.5l7 7"/></svg>';
 const ICO_JUSQUE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m4 12.5 3.5 3.5L14 9.5"/><path d="m10.5 16 1 1L20 8.5"/></svg>';
 const ICO_LIRE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="m6 4 14 8-14 8z"/></svg>';
+// Les marges de l'encoche et de la barre d'accueil (0 hors iPhone), lues sur
+// une sonde: env() ne se lit pas directement en JS.
+let sondeEncoche = null;
+function margesSures(){
+  if (!sondeEncoche){
+    sondeEncoche = document.createElement('div');
+    sondeEncoche.className = 'sonde-encoche';
+    sondeEncoche.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(sondeEncoche);
+  }
+  const cs = getComputedStyle(sondeEncoche);
+  return { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) || 0,
+           b: parseFloat(cs.paddingBottom) || 0, l: parseFloat(cs.paddingLeft) || 0 };
+}
 function ouvrirCtx(e, x, y){
   const a = S.byKey.get(e.anime);
   const p = getProgress(e);
@@ -1574,17 +1587,22 @@ function ouvrirCtx(e, x, y){
       'Voir les edits de l’épisode<small>' + nEdits + '</small></button>' : '') +
     (avant.length > 1 && reste > (vu ? 0 : 1)
       ? '<button role="menuitem" data-ctx="jusque">' + ICO_JUSQUE + 'Marquer vu jusqu\'ici<small>' +
-        fmtCount(reste, 'épisode', 'épisodes') + '</small></button>' : '');
+        fmtCount(reste, 'épisode', 'épisodes') + '</small></button>' : '') +
+    // le fichier MP4, sous-titres ranges dedans: par le partage seulement
+    (typeof fichierDispo === 'function' && fichierDispo(e)
+      ? '<div class="ctx-trait"></div><button role="menuitem" data-ctx="fichier">' + ICO_HL + 'Télécharger l’épisode' +
+        (libelleFichier(e) ? '<small>' + esc(libelleFichier(e)) + '</small>' : '') + '</button>' : '');
   CTX.hidden = false;
-  const w = CTX.offsetWidth, h = CTX.offsetHeight;
-  CTX.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + 'px';
-  CTX.style.top  = Math.max(8, Math.min(y, innerHeight - h - 8)) + 'px';
+  const w = CTX.offsetWidth, h = CTX.offsetHeight, m = margesSures();
+  CTX.style.left = Math.max(8 + m.l, Math.min(x, innerWidth - w - 8 - m.r)) + 'px';
+  CTX.style.top  = Math.max(8 + m.t, Math.min(y, innerHeight - h - 8 - m.b)) + 'px';
   const premier = CTX.querySelector('button');
   if (premier) premier.focus({ preventScroll: true });
 }
-let appuiLongT = 0, appuiLongDepart = null, appuiLongFait = 0;
+let appuiLongT = 0, appuiLongDepart = null, appuiLongFait = 0, appuiDebut = 0, appuiLongLeve = 0;
 document.addEventListener('pointerdown', (ev) => {
   if (ev.pointerType !== 'touch') return;
+  appuiDebut = performance.now();
   const t = ev.target.closest('[data-play]');
   if (!t || t.tagName === 'BUTTON' || t.closest('#player') || ev.target.closest('.rate')) return;
   const x = ev.clientX, y = ev.clientY;
@@ -1604,8 +1622,16 @@ const annulerAppuiLong = (ev) => {
   clearTimeout(appuiLongT); appuiLongDepart = null;
 };
 ['pointermove', 'pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, annulerAppuiLong, true));
-// le doigt qui se leve apres l'appui long ne lance pas l'episode
+// le doigt qui se leve apres l'appui long ne lance pas l'episode — ni, sur
+// iPhone, l'option du menu qui vient de s'ouvrir sous lui (Safari envoie un
+// clic au lacher, la ou le doigt etait: « Lire », ou « Télécharger »)
+document.addEventListener('pointerup', (ev) => {
+  if (ev.pointerType === 'touch' && appuiLongFait > appuiDebut) appuiLongLeve = performance.now();
+}, true);
 document.addEventListener('click', (ev) => {
+  if (appuiLongLeve && performance.now() - appuiLongLeve < 350){
+    appuiLongLeve = 0; ev.preventDefault(); ev.stopPropagation(); return;
+  }
   // (appuiLongFait a 0: aucun appui long encore; sans ce test, les clics des
   // 800 premieres ms apres l'ouverture de la page etaient avales)
   if (appuiLongFait && performance.now() - appuiLongFait < 800 && ev.target.closest('[data-play]')){ ev.preventDefault(); ev.stopPropagation(); }
@@ -1628,6 +1654,7 @@ CTX.addEventListener('click', (ev) => {
   fermerCtx();
   if (quoi === 'lire'){ openPlayer(e); return; }
   if (quoi === 'edits'){ openEditsEpisode(e.rel); return; }
+  if (quoi === 'fichier'){ telechargerFichier(e); return; }
 
   let eps = [e];
   if (quoi === 'jusque' && a) eps = a.episodes.filter(x => x.idx <= e.idx && !(getProgress(x) || {}).done);

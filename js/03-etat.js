@@ -746,8 +746,9 @@ function toast(msg, kind){
   toastT = setTimeout(() => el.className = 'toast', kind === 'bad' ? 6000 : 3200);
 
 }
-/** Message avec un bouton, pour revenir sur un geste qui efface quelque chose. */
-function toastAction(msg, label, fn){
+/** Message avec un bouton, pour revenir sur un geste qui efface quelque chose
+    (ou enregistrer un fichier pret: `duree` le garde plus longtemps). */
+function toastAction(msg, label, fn, duree){
   const el = $('#toast');
   el.innerHTML = '';
   el.appendChild(document.createTextNode(msg));
@@ -759,5 +760,5 @@ function toastAction(msg, label, fn){
   el.appendChild(b);
   el.className = 'toast on';
   clearTimeout(toastT);
-  toastT = setTimeout(() => el.className = 'toast', 6000);
+  toastT = setTimeout(() => el.className = 'toast', duree || 6000);
 }

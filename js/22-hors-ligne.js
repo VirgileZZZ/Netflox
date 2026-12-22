@@ -17,7 +17,6 @@
 const HL = { enCours: new Map(), persiste: false };
 const ICO_HL = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>';
 const ICO_HL_OK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20h14M7 11l3.5 3.5L17 8"/></svg>';
-const HL_SUITE = 3;                      // « Telecharger la suite »: les trois prochains episodes
 
 /** Le telechargement a un sens: un lien de partage, dans un contexte sur. */
 function hlDispo(){
@@ -167,23 +166,90 @@ async function toutSupprimerHorsLigne(){
   toast('Téléchargements supprimés de cet appareil');
   if (typeof render === 'function') render();
 }
-/** « La suite »: les prochains episodes pas vus, pas encore telecharges. */
-function episodesDeLaSuite(a){
-  const out = [];
-  const depart = a.episodes.findIndex(e => { const p = getProgress(e); return !(p && p.done); });
-  for (const e of a.episodes.slice(Math.max(0, depart))){
-    if (out.length >= HL_SUITE) break;
-    if (e.ref && e.ref.kind === 'url' && !hlEstLa(e.rel)) out.push(e);
-  }
-  return out;
+/* ------------------------------------------------ le fichier MP4 ------ */
+/* « Télécharger l'épisode » (le menu d'un episode: clic droit, appui long):
+   un vrai fichier pour l'appareil, a garder ou a passer a quelqu'un. Un MP4
+   avec ses sous-titres ranges dedans comme des pistes qu'on allume ou non,
+   pas incrustes dans l'image, et la VF quand elle vit a cote. Le partage
+   l'assemble sans reencoder (outils/partager.py), la page suit l'avancee,
+   puis un geste l'enregistre: Fichiers sur iPhone, Téléchargements ailleurs.
+   Le hors-ligne au-dessus, lui, garde l'episode dans la page. */
+const FICHIERS = new Map();              // rel -> { pct, etat }
+function fichierDispo(ep){
+  return !!(S.mode === 'http' && !S.horsLigne && ep && ep.ref && ep.ref.kind === 'url');
 }
-async function telechargerLaSuite(a){
-  const l = episodesDeLaSuite(a);
-  if (!l.length) return toast('La suite est déjà téléchargée');
-  toast('Téléchargement de ' + fmtCount(l.length, 'épisode', 'épisodes') + ' (' + fmtSize(l.reduce((n, e) => n + hlTaille(e), 0)) + ')…');
-  let ok = 0;
-  for (const e of l) if (await telechargerEpisode(e, true)) ok++;
-  if (ok) toast(fmtCount(ok, 'épisode téléchargé', 'épisodes téléchargés') + ' : ' + a.title + ', lisible sans réseau', 'ok');
+/** La piste allumee dans le lecteur pour cette serie: elle le sera dans le fichier. */
+function sousTitreAllume(subs, ep){
+  const retenue = typeof sousTitresRetenus === 'function' ? sousTitresRetenus(ep) : null;
+  if (retenue === '') return null;                       // « Aucun »
+  if (retenue !== null){ const c = subs.find(c => c.lang === retenue); if (c) return c; }
+  // rien de retenu: le francais complet (le plus lourd), comme le lecteur
+  return subs.filter(c => String(c.lang).slice(0, 2) === 'fr').sort((x, y) => (y.size || 0) - (x.size || 0))[0] || null;
+}
+function nomDuFichier(ep){
+  const a = S.byKey.get(ep.anime);
+  const court = (typeof nomCourtEpisode === 'function' ? nomCourtEpisode(ep) : (ep.ep != null ? 'Ép. ' + ep.ep : ep.name)).replace(/ · /g, ' - ');
+  const t = typeof titreEpisode === 'function' ? titreEpisode(ep) : ep.title;
+  return [a ? a.title : '', court, t && !/^Épisode\s/.test(t) && !court.endsWith(t) ? t : ''].filter(Boolean).join(' - ');
+}
+function libelleFichier(ep){
+  const f = FICHIERS.get(ep.rel);
+  if (f) return f.etat === 'pret' ? 'prêt' : f.pct + ' %';
+  return ep.size ? fmtSize(ep.size) : '';
+}
+function enregistrerFichier(url, nom){
+  const l = document.createElement('a');
+  l.href = url; l.download = nom; l.rel = 'noopener';
+  document.body.appendChild(l); l.click(); l.remove();
+}
+/** La preparation qui avance: dans le toast, sans couvrir un autre message. */
+function toastFichier(msg){
+  const el = $('#toast');
+  if (el.classList.contains('on') && el.textContent !== toastFichier.dernier) return;   // un autre message est a l'ecran
+  toast(msg);
+  toastFichier.dernier = msg;
+}
+async function telechargerFichier(ep){
+  if (FICHIERS.has(ep.rel) && FICHIERS.get(ep.rel).etat !== 'pret') return toast('Cet épisode est déjà en préparation');
+  const subs = (typeof pistesSousTitres === 'function' ? pistesSousTitres(ep) : []).filter(c => c.ref && c.ref.kind === 'url');
+  const auds = (ep.auds || []).filter(c => c.ref && c.ref.kind === 'url');
+  const allume = sousTitreAllume(subs, ep);
+  const nom = nomDuFichier(ep);
+  // les adresses de l'index sont relatives (videos/...): le partage veut le chemin entier
+  const chemin = (c) => new URL(c.ref.url, location.href).pathname;
+  const suivi = { pct: 0, etat: 'attente' };
+  FICHIERS.set(ep.rel, suivi);
+  const fin = (msg, kind) => { FICHIERS.delete(ep.rel); if (msg) toast(msg, kind); };
+  let r;
+  try {
+    const rep = await fetch('/__telecharger', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ v: chemin(ep), s: subs.map(chemin), a: auds.map(chemin), d: allume ? chemin(allume) : null, nom }) });
+    r = await rep.json().catch(() => ({}));
+    if (!rep.ok || !r.ok) return fin(r.erreur || 'Le partage n’a pas pu préparer le fichier', 'bad');
+  } catch(e){ return fin('Le partage ne répond pas', 'bad'); }
+  if (r.etat !== 'pret') toastFichier('Préparation du fichier… tu peux continuer, Netflox te prévient');
+  // l'avancee, toutes les secondes et demie, jusqu'au fichier fini
+  let rates = 0;
+  while (r.etat === 'attente' || r.etat === 'prepare'){
+    await new Promise(ok => setTimeout(ok, 1500));
+    try {
+      const rep = await fetch('/__telecharger?id=' + encodeURIComponent(r.id), { cache: 'no-store' });
+      const n = await rep.json();
+      if (!rep.ok) throw new Error('HTTP ' + rep.status);
+      r = n; rates = 0;
+    } catch(e){
+      if (++rates >= 8) return fin('Le partage ne répond plus : redemande le fichier depuis le menu', 'bad');
+      continue;
+    }
+    suivi.pct = r.pct || 0; suivi.etat = r.etat;
+    if (r.etat === 'prepare') toastFichier('Préparation du fichier… ' + suivi.pct + ' %');
+  }
+  if (r.etat !== 'pret') return fin(r.erreur || 'Le fichier a expiré : redemande-le depuis le menu', 'bad');
+  suivi.etat = 'pret';
+  setTimeout(() => { if (FICHIERS.get(ep.rel) === suivi) FICHIERS.delete(ep.rel); }, 3 * 3600e3);
+  // un geste pour l'enregistrer: Safari et Chrome sur telephone ne lancent pas
+  // un telechargement qui ne vient pas d'un doigt
+  toastAction('Fichier prêt · ' + fmtSize(r.taille || 0), 'Enregistrer', () => enregistrerFichier(r.url, r.nom), 120000);
 }
 
 /* ---------------------------------------------------------------- vues -- */
@@ -201,23 +267,12 @@ function boutonHorsLigneHTML(ep){
   return '<button class="btn btn-ghost hl-btn" data-hl="' + esc(ep.rel) + '" title="Pour le regarder sans réseau">' + ICO_HL +
     'Télécharger · ' + fmtSize(hlTaille(ep)) + '</button>';
 }
-function boutonSuiteHTML(a){
-  if (!hlDispo() || S.horsLigne || !a.episodes.length) return '';
-  const l = episodesDeLaSuite(a);
-  if (!l.length) return '';
-  return '<button class="btn btn-ghost hl-btn" data-hl-suite="' + esc(a.key) + '" title="' + esc(l.map(e => typeof nomCourtEpisode === 'function' ? nomCourtEpisode(e) : e.name).join(', ')) + ' · ' + fmtSize(l.reduce((n, e) => n + hlTaille(e), 0)) + '">' +
-    ICO_HL + (l.length > 1 ? 'Télécharger les ' + l.length + ' prochains' : 'Télécharger le prochain') + '</button>';
-}
 /** Repeint les boutons d'un episode la ou ils sont (page d'episode, fiche). */
 function hlPeindre(rel){
   const ep = findEp(rel);
   for (const b of $$('[data-hl],[data-hl-annuler],[data-hl-suppr]')){
     const r = b.dataset.hl || b.dataset.hlAnnuler || b.dataset.hlSuppr;
     if (r === rel && ep){ const h = boutonHorsLigneHTML(ep); if (h) b.outerHTML = h; else b.remove(); }
-  }
-  for (const b of $$('[data-hl-suite]')){
-    const a = S.byKey.get(b.dataset.hlSuite);
-    if (a && a.key === (ep && ep.anime)){ const h = boutonSuiteHTML(a); if (h) b.outerHTML = h; else b.remove(); }
   }
   for (const c of $$('[data-hl-chip="' + CSS.escape(rel) + '"]')) c.hidden = !hlEstLa(rel);
 }
@@ -245,7 +300,7 @@ function ligneReglagesHorsLigne(){
 }
 
 document.addEventListener('click', (ev) => {
-  const t = ev.target.closest('[data-hl],[data-hl-annuler],[data-hl-suppr],[data-hl-suite],[data-hl-recharger],[data-hl-tout]');
+  const t = ev.target.closest('[data-hl],[data-hl-annuler],[data-hl-suppr],[data-hl-recharger],[data-hl-tout]');
   if (!t) return;
   ev.preventDefault(); ev.stopPropagation();
   if (t.dataset.hl){ const ep = findEp(t.dataset.hl); if (ep) telechargerEpisode(ep); }
@@ -259,7 +314,6 @@ document.addEventListener('click', (ev) => {
     }
     supprimerTelechargement(t.dataset.hlSuppr);
   }
-  else if (t.dataset.hlSuite){ const a = S.byKey.get(t.dataset.hlSuite); if (a) telechargerLaSuite(a); }
   else if ('hlRecharger' in t.dataset) location.reload();
   else if ('hlTout' in t.dataset){
     if (!t.classList.contains('arme')){

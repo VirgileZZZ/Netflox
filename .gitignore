@@ -137,6 +137,7 @@ comptes/
 
 # --- Copies reduites des affiches, refaites a la demande par le partage ---
 cache-affiches/
+cache-telechargements/
 
 # --- Revues du projet: notes privees (adresse mail, details de securite) ---
 reviews/

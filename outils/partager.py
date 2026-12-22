@@ -2525,6 +2525,282 @@ def vignette_episode(chemin):
                 return None
 
 
+# ------------------------------------------------- telecharger un episode --
+"""« Télécharger l'épisode » (le menu d'un episode): un vrai fichier pour
+l'appareil. Un MP4 avec ses sous-titres ranges dedans comme des pistes qu'on
+allume ou non (mov_text), pas incrustes dans l'image, et la VF quand elle vit
+dans un fichier a cote (audio/<episode>.fr.m4a). Rien n'est reencode: ffmpeg
+recopie les pistes telles quelles.
+
+En deux temps, parce qu'un gros episode met du temps a s'assembler et que
+Cloudflare coupe une reponse qui ne commence pas sous 100 s: la page demande
+la preparation (POST /__telecharger), suit l'avancee (GET /__telecharger?id=),
+puis recupere le fichier fini (GET /__telecharger/<id>/<nom>.mp4) avec sa
+taille et la reprise (Range): une coupure de reseau ne recommence pas tout.
+Le fichier assemble attend trois heures dans cache-telechargements/, puis
+part; ceux d'un partage precedent partent a la premiere demande."""
+CACHE_TELECHARGEMENTS = "cache-telechargements"
+TELECHARGEMENT_GARDE = 3 * 3600
+TELECHARGEMENTS_MAX = 4                         # en attente ou en cours, pour tout le partage
+_FFPROBE = shutil.which("ffprobe")
+_prets = {}                                     # id -> la preparation
+_verrou_prets = threading.Lock()
+_assemblages = threading.Semaphore(1)           # un ffmpeg a la fois: il lit et ecrit tout l'episode
+ISO_639_2 = {"fr": "fre", "en": "eng", "es": "spa", "de": "ger", "it": "ita", "pt": "por", "ja": "jpn",
+             "ko": "kor", "zh": "chi", "ru": "rus", "ar": "ara", "nl": "dut", "pl": "pol", "tr": "tur",
+             "sv": "swe", "no": "nor", "da": "dan", "fi": "fin", "el": "gre", "he": "heb", "hi": "hin",
+             "cs": "cze", "hu": "hun", "ro": "rum", "uk": "ukr", "th": "tha", "vi": "vie", "id": "ind"}
+NOMS_LANGUES = {"fre": "Français", "eng": "Anglais", "spa": "Espagnol", "ger": "Allemand", "ita": "Italien",
+                "por": "Portugais", "jpn": "Japonais", "kor": "Coréen", "chi": "Chinois", "rus": "Russe",
+                "ara": "Arabe", "dut": "Néerlandais"}
+# ce qu'un MP4 garde tel quel; le reste (vorbis, pcm d'un .wav...) passe en AAC
+AUDIO_MP4 = {"aac", "mp3", "ac3", "eac3", "alac", "opus", "flac"}
+
+
+def _media_du_partage(url, exts):
+    """Le chemin sur le disque d'un media que la page a le droit de lire (les
+    regles d'autorise(): videos/ seulement, aucun « .. », sous le dossier du
+    projet), avec ses morceaux; None sinon."""
+    if not isinstance(url, str) or len(url) > 2000:
+        return None
+    chemin = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+    if not chemin.startswith("/"):
+        return None
+    rel = chemin[1:]
+    morceaux = rel.split("/")
+    if (len(morceaux) < 3 or "\\" in rel or "\x00" in rel or
+            any(m in ("", ".", "..") or ":" in m or m.endswith((".", " ")) for m in morceaux)):
+        return None
+    if morceaux[0].lower() not in DOSSIERS_MEDIA:
+        return None
+    ext = morceaux[-1].rsplit(".", 1)[-1].lower() if "." in morceaux[-1] else ""
+    if ext not in exts:
+        return None
+    plein = os.path.join(RACINE, *morceaux)
+    if not _sous_racine(plein) or not os.path.isfile(plein):
+        return None
+    return plein, morceaux
+
+
+def _langue_piste(nom):
+    """« episode.fr.vtt » -> ("fre", "fr"): la langue est le suffixe avant
+    l'extension (fr, fr2, en-forced...), comme le rattachement de la page."""
+    base = nom.rsplit(".", 1)[0]
+    suffixe = base.rsplit(".", 1)[-1].lower() if "." in base else ""
+    m = re.match(r"[a-z]{2,3}", suffixe)
+    code = m.group(0) if m else ""
+    iso = ISO_639_2.get(code, code if len(code) == 3 else "und")
+    return iso, suffixe
+
+
+def _sonder(chemin):
+    """Les pistes et la duree d'un fichier, par ffprobe; {} s'il n'est pas la."""
+    if not _FFPROBE:
+        return {}
+    try:
+        r = subprocess.run([_FFPROBE, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", chemin],
+                           capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return json.loads(r.stdout.decode("utf-8", "replace") or "{}") if r.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
+def _nom_fichier(nom, video):
+    """Un nom de fichier sur tous les appareils: sans / \\ : * ? " < > |, ni
+    point final (Windows), 120 caracteres au plus. A defaut, celui de la video."""
+    nom = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]+', " ", nom if isinstance(nom, str) else "")
+    nom = re.sub(r"\s+", " ", nom).strip(" .")[:120].strip(" .")
+    return (nom or os.path.splitext(os.path.basename(video))[0]) + ".mp4"
+
+
+def _purger_telechargements():
+    """Le menage: ce qui est servi depuis plus de trois heures, et ce qu'un
+    partage precedent a laisse (aucune preparation en memoire ne le connait)."""
+    dossier = os.path.join(RACINE, CACHE_TELECHARGEMENTS)
+    maintenant = time.time()
+    with _verrou_prets:
+        for i, p in list(_prets.items()):
+            if p["etat"] in ("pret", "erreur") and maintenant - p["fini"] > TELECHARGEMENT_GARDE:
+                del _prets[i]
+        connus = {os.path.basename(p["chemin"]) for p in _prets.values()} | \
+                 {os.path.basename(p["chemin"]) + ".part.mp4" for p in _prets.values()} | \
+                 {os.path.basename(p["chemin"]) + ".log" for p in _prets.values()}
+    try:
+        noms = os.listdir(dossier)
+    except OSError:
+        return
+    for n in noms:
+        if n not in connus:
+            try:
+                os.remove(os.path.join(dossier, n))
+            except OSError:
+                pass
+
+
+def preparer_telechargement(d):
+    """Lance (ou retrouve) l'assemblage d'un episode. Renvoie (reponse, code)."""
+    if not _FFMPEG:
+        return {"ok": False, "erreur": "ffmpeg n'est pas installé sur le PC du partage"}, 503
+    video = _media_du_partage(d.get("v"), VIDEO_EXT)
+    if not video:
+        return {"ok": False, "erreur": "épisode introuvable"}, 404
+    serie = video[1][1]
+    subs, auds = [], []
+    for cle, exts, liste in (("s", SUB_EXT, subs), ("a", AUD_EXT, auds)):
+        brut = d.get(cle) or []
+        if not isinstance(brut, list) or len(brut) > 12:
+            return {"ok": False, "erreur": "requete illisible"}, 400
+        for u in brut:
+            m = _media_du_partage(u, exts)
+            # les pistes d'une autre serie ne s'invitent pas dans ce fichier
+            if m and m[1][1] == serie and m[0] not in liste:
+                liste.append(m[0])
+    defaut = _media_du_partage(d.get("d"), SUB_EXT) if d.get("d") else None
+    defaut = defaut[0] if defaut and defaut[0] in subs else None
+    try:
+        st = os.stat(video[0])
+    except OSError:
+        return {"ok": False, "erreur": "épisode introuvable"}, 404
+    nom = _nom_fichier(d.get("nom"), video[0])
+    cle = hashlib.sha256(json.dumps([video[0], st.st_mtime_ns, st.st_size, subs, auds, defaut]).encode("utf-8")).hexdigest()[:32]
+    _purger_telechargements()
+    with _verrou_prets:
+        for i, p in _prets.items():
+            if p["cle"] == cle and p["etat"] != "erreur" and (p["etat"] != "pret" or os.path.isfile(p["chemin"])):
+                p["nom"] = nom
+                return dict(etat_telechargement(i), ok=True), 200
+        if sum(1 for p in _prets.values() if p["etat"] in ("attente", "prepare")) >= TELECHARGEMENTS_MAX:
+            return {"ok": False, "erreur": "Déjà %d épisodes en préparation : réessaie dans un moment" % TELECHARGEMENTS_MAX}, 429
+        i = secrets.token_urlsafe(18)
+        dossier = os.path.join(RACINE, CACHE_TELECHARGEMENTS)
+        _prets[i] = {"cle": cle, "etat": "attente", "pct": 0, "nom": nom, "taille": 0, "fini": 0, "erreur": "",
+                     "chemin": os.path.join(dossier, i + ".mp4")}
+    threading.Thread(target=_assembler, args=(i, video[0], subs, auds, defaut), daemon=True).start()
+    return dict(etat_telechargement(i), ok=True), 200
+
+
+def etat_telechargement(i):
+    p = _prets.get(i) if isinstance(i, str) else None
+    if not p:
+        return {"etat": "inconnu"}
+    r = {"id": i, "etat": p["etat"], "pct": p["pct"], "nom": p["nom"]}
+    if p["etat"] == "pret":
+        r["taille"] = p["taille"]
+        r["url"] = "/__telecharger/%s/%s" % (i, urllib.parse.quote(p["nom"]))
+    if p["etat"] == "erreur":
+        r["erreur"] = p["erreur"]
+    return r
+
+
+def _commande_assemblage(video, subs, auds, defaut, sortie):
+    """La ligne de ffmpeg, d'apres ce que contient la video (ffprobe)."""
+    info = _sonder(video)
+    flux = info.get("streams") or []
+    v_codec = next((s.get("codec_name") for s in flux if s.get("codec_type") == "video"
+                    and not (s.get("disposition") or {}).get("attached_pic")), "")
+    a_flux = [s for s in flux if s.get("codec_type") == "audio"]
+    langues_audio = {((s.get("tags") or {}).get("language") or "").lower() for s in a_flux}
+    try:
+        duree = float((info.get("format") or {}).get("duration") or 0)
+    except ValueError:
+        duree = 0.0
+    cmd = [_FFMPEG, "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", video]
+    for s in subs:
+        cmd += ["-i", s]
+    # la VF d'a cote, si la video n'a pas deja une piste dans cette langue (les
+    # MP4 de Game of Thrones gardent la leur en piste 2, pour VLC)
+    auds_gardes = []
+    for a in auds:
+        iso, _ = _langue_piste(os.path.basename(a))
+        if iso != "und" and iso in langues_audio:
+            continue
+        auds_gardes.append((a, iso))
+    for a, _ in auds_gardes:
+        cmd += ["-i", a]
+    # la video et son audio; ses propres sous-titres seulement s'il n'y en a
+    # pas d'autres (sinon les memes langues en double)
+    cmd += ["-map", "0:V", "-map", "0:a?"]
+    if not subs:
+        cmd += ["-map", "0:s?"]
+    for n in range(len(subs)):
+        cmd += ["-map", "%d:0" % (n + 1)]
+    for n in range(len(auds_gardes)):
+        cmd += ["-map", "%d:a:0" % (len(subs) + 1 + n)]
+    cmd += ["-c", "copy", "-c:s", "mov_text"]
+    if v_codec == "hevc":
+        cmd += ["-tag:v", "hvc1"]                # sans cette etiquette, un iPhone ne lit pas le HEVC
+    # une piste audio qu'un MP4 ne garde pas telle quelle: en AAC
+    for n, s in enumerate(a_flux):
+        if s.get("codec_name") not in AUDIO_MP4:
+            cmd += ["-c:a:%d" % n, "aac", "-b:a:%d" % n, "192k"]
+    for n, (a, iso) in enumerate(auds_gardes):
+        k = len(a_flux) + n
+        codec = next((s.get("codec_name") for s in (_sonder(a).get("streams") or []) if s.get("codec_type") == "audio"), "")
+        if codec not in AUDIO_MP4:
+            cmd += ["-c:a:%d" % k, "aac", "-b:a:%d" % k, "192k"]
+        # un MP4 garde le nom d'une piste dans handler_name (title, lui, se perd)
+        cmd += ["-metadata:s:a:%d" % k, "language=" + iso,
+                "-metadata:s:a:%d" % k, "handler_name=" + NOMS_LANGUES.get(iso, iso), "-disposition:a:%d" % k, "0"]
+    # chaque sous-titre: sa langue, un nom lisible, et allume s'il l'etait dans
+    # le lecteur. (Sans aucune piste choisie, le format MP4 allume quand meme la
+    # premiere: ffmpeg le fait, rien a y faire.)
+    vus = {}
+    for n, s in enumerate(subs):
+        iso, _ = _langue_piste(os.path.basename(s))
+        vus[iso] = vus.get(iso, 0) + 1
+        titre = NOMS_LANGUES.get(iso, iso if iso != "und" else "Sous-titres") + (" %d" % vus[iso] if vus[iso] > 1 else "")
+        cmd += ["-metadata:s:s:%d" % n, "language=" + iso, "-metadata:s:s:%d" % n, "handler_name=" + titre,
+                "-disposition:s:%d" % n, "default" if s == defaut else "0"]
+    cmd += ["-progress", "pipe:1", "-nostats", "-f", "mp4", sortie]
+    return cmd, duree
+
+
+def _assembler(i, video, subs, auds, defaut):
+    p = _prets[i]
+    sortie = p["chemin"] + ".part.mp4"
+    journal_ff = p["chemin"] + ".log"
+    with _assemblages:
+        p["etat"] = "prepare"
+        try:
+            os.makedirs(os.path.dirname(sortie), exist_ok=True)
+            libre = shutil.disk_usage(os.path.dirname(sortie)).free
+            taille_source = os.path.getsize(video) + sum(os.path.getsize(x) for x in auds)
+            if libre < taille_source + 1024 ** 3:
+                raise RuntimeError("Pas assez de place sur le disque du PC du partage")
+            cmd, duree = _commande_assemblage(video, subs, auds, defaut, sortie)
+            with open(journal_ff, "wb") as err:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                for ligne in proc.stdout:
+                    m = re.match(rb"out_time_(?:us|ms)=(\d+)", ligne)
+                    if m and duree > 0:
+                        p["pct"] = max(p["pct"], min(99, int(int(m.group(1)) / 1e6 / duree * 100)))
+                proc.wait()
+            if proc.returncode or not os.path.isfile(sortie) or os.path.getsize(sortie) < 1024:
+                with open(journal_ff, "rb") as f:
+                    detail = f.read()[-400:].decode("utf-8", "replace")
+                journal("telechargement: ffmpeg a echoue", "serveur", detail)
+                raise RuntimeError("Cet épisode ne passe pas en MP4 sans être réencodé")
+            os.replace(sortie, p["chemin"])
+            p["taille"] = os.path.getsize(p["chemin"])
+            p["pct"] = 100
+            p["etat"] = "pret"
+        except Exception as e:
+            p["etat"] = "erreur"
+            p["erreur"] = str(e) if isinstance(e, RuntimeError) else "L'assemblage a échoué"
+            for x in (sortie, p["chemin"]):
+                try:
+                    os.remove(x)
+                except OSError:
+                    pass
+        finally:
+            p["fini"] = time.time()
+            try:
+                os.remove(journal_ff)
+            except OSError:
+                pass
+
+
 _premieres = {}
 def premiere_image(dossier):
     """Le nom de la premiere page d'un dossier de chapitre (ordre naturel),
@@ -2805,11 +3081,67 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                                "compte": {"pseudo": compte["pseudo"], "donnees": compte.get("donnees") or {},
                                           "hote": bool(compte.get("hote"))}
                                          if compte else None})
+        # « Telecharger l'episode »: l'avancee de sa preparation, puis le fichier
+        if self._chemin() == "/__telecharger" or self._chemin().startswith("/__telecharger/"):
+            if not code_ok(self):
+                return self._json({"ok": False, "code": True}, 401)
+            if self._chemin() == "/__telecharger":
+                i = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("id", [""])[0]
+                return self._json(dict(etat_telechargement(i), ok=True))
+            return self._servir_telechargement()
         super().do_GET()
+
+    def _servir_telechargement(self):
+        """Le MP4 assemble, en piece jointe, avec sa taille et la reprise."""
+        morceaux = self._chemin().split("/")
+        p = _prets.get(morceaux[2]) if len(morceaux) == 4 else None
+        if not p or p["etat"] != "pret" or not os.path.isfile(p["chemin"]):
+            return self.send_error(404, "Fichier expire : redemande-le depuis le menu de l'episode")
+        taille = os.path.getsize(p["chemin"])
+        debut, fin, code = 0, taille - 1, 200
+        plage = self.headers.get("Range")
+        m = re.match(r"bytes=(\d{1,15})-(\d{0,15})$", (plage or "").strip())
+        if m:
+            debut = int(m.group(1))
+            fin = min(int(m.group(2)) if m.group(2) else taille - 1, taille - 1)
+            if debut > fin:
+                self.send_response(416)
+                self.send_header("Content-Range", "bytes */%d" % taille)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            code = 206
+        nom = p["nom"]
+        ascii_nom = re.sub(r'[^A-Za-z0-9 ._()-]+', "_", nom).strip() or "episode.mp4"
+        try:
+            f = open(p["chemin"], "rb")
+        except OSError:
+            return self.send_error(404)
+        with f:
+            f.seek(debut)
+            self.send_response(code)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Disposition", "attachment; filename=\"%s\"; filename*=UTF-8''%s"
+                             % (ascii_nom, urllib.parse.quote(nom)))
+            self.send_header("Content-Length", str(fin - debut + 1))
+            if code == 206:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (debut, fin, taille))
+            self.end_headers()
+            qui, reste = _qui(self), fin - debut + 1
+            try:
+                while reste > 0:
+                    bloc = f.read(min(256 * 1024, reste))
+                    if not bloc:
+                        break
+                    self.wfile.write(bloc)
+                    reste -= len(bloc)
+                    ACTIVITE.envoye(qui, None, len(bloc))
+            except (ConnectionError, OSError):
+                self.close_connection = True
 
     def do_POST(self):
         chemin = self._chemin()
-        if chemin not in ("/__noter", "/__generique", "/__spoil", "/__coeur", "/__code") and not chemin.startswith("/__compte/") and not chemin.startswith("/__admin/"):
+        if chemin not in ("/__noter", "/__generique", "/__spoil", "/__coeur", "/__code", "/__telecharger") and not chemin.startswith("/__compte/") and not chemin.startswith("/__admin/"):
             self.close_connection = True          # le corps n'est pas lu: la connexion ne sert plus
             self.send_error(404)
             return
@@ -2820,7 +3152,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json({"ok": False, "erreur": "origine refusee"}, 403)
         limite = (4 * 1024 * 1024 if chemin in ("/__compte/sauver", "/__compte/inscription")
                   else 256 * 1024 if chemin == "/__spoil"
-                  else 128 * 1024 if chemin == "/__generique" else 4096)   # une saison entiere de reperes
+                  else 128 * 1024 if chemin == "/__generique"
+                  else 64 * 1024 if chemin == "/__telecharger" else 4096)   # une saison entiere de reperes
         try:
             n = int(self.headers.get("Content-Length") or 0)
             if n < 0 or n > limite:
@@ -2847,6 +3180,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 COOKIE_CODE, _jeton_code(), 30 * 86400, "; Secure" if https else ""))
         if not code_ok(self):
             return self._json({"ok": False, "erreur": "code du partage", "code": True}, 401)
+        if chemin == "/__telecharger":
+            rep, code = preparer_telechargement(d)
+            if rep.get("ok") and rep.get("etat") == "attente":
+                journal("telechargement", _qui(self), rep.get("nom"))
+            return self._json(rep, code)
         if chemin.startswith("/__compte/"):
             try:
                 return self._compte(chemin[len("/__compte/"):], d)
